@@ -9,11 +9,11 @@ The design is intended to minimize per-packet cost without making claims that re
 | Datagram header + AEAD tag | 23 to 25 bytes per datagram |
 | Handshake | One round trip, token is in the first flight |
 
-Multiple frames share one record and one AEAD tag. Bulk senders should fill records up to the maximum when frames are already available. They must not delay interactive data merely to batch. Flow control updates are batched as described in 8.4.
+Multiple frames share one record and one AEAD tag. Bulk senders SHOULD fill records up to the maximum when frames are already available. They MUST NOT delay interactive data merely to batch. Flow control updates are batched as described in 8.4.
 
 On a reliable carrier, all streams share the carrier's byte order.
 
-Implementations should:
+Implementations SHOULD:
 - Avoid copying
     - Retain immutable buffers until the carrier owns them
 - Parse incrementally

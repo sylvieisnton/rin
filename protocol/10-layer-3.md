@@ -9,13 +9,13 @@ Each IP flow has:
 - An interface MTU
 - One or more assigned client addresses
 - Remote prefixes and routes
-- Optional multicast or broadcast membership
+- OPTIONAL multicast or broadcast membership
 - A delivery mode
 - A reliable control stream for the lifetime of the flow
 
 ## 10.2 Setup and lifetime
 
-The IP request names an exact lease from the token's `ip` grants. The server must not reveal whether an unrequested lease exists. Unauthorized requests return `AUTHORIZATION_DENIED`, and unavailable leases return `IP_ADDRESS_NOT_AVAILABLE`.
+The IP request names an exact lease from the token's `ip` grants. The server MUST NOT reveal whether an unrequested lease exists. Unauthorized requests return `AUTHORIZATION_DENIED`, and unavailable leases return `IP_ADDRESS_NOT_AVAILABLE`.
 
 Delivery modes:
 - Reliable (1)
@@ -25,7 +25,7 @@ Delivery modes:
 - Auto (0)
     - The server picks datagram mode if a datagram carrier exists and the negotiated datagram size can fit the MTU, otherwise reliable mode. The choice is fixed for the flow, and packets are never split across modes.
 
-The IP stream is bidirectional. `FIN` closes only the sender's direction while the other direction may continue until it also sends `FIN`. `RESET` cancels both directions and releases the lease, as does session close. The lease ends at its expiry or the token's `exp`, whichever comes first, at which point the server sends a `DIAGNOSTIC` and closes the flow.
+The IP stream is bidirectional. `FIN` closes only the sender's direction while the other direction MAY continue until it also sends `FIN`. `RESET` cancels both directions and releases the lease, as does session close. The lease ends at its expiry or the token's `exp`, whichever comes first, at which point the server sends a `DIAGNOSTIC` and closes the flow.
 
 ## 10.3 Configuration TLVs
 
@@ -103,9 +103,9 @@ Control types:
 
 Control messages are at most 1024 bytes. Status values are 0 joined, 1 left, 2 denied, and 3 error. In datagram mode, the reliable stream stays open only for control messages and lifetime management.
 
-Any other first byte with high nibble 4 or 6 is an IP packet. Other values are malformed. Malformed packets are dropped and may trigger a rate-limited `DIAGNOSTIC`, and repeated violations may reset the flow with `IP_MALFORMED_PACKET`. A malformed control message is a stream error.
+Any other first byte with high nibble 4 or 6 is an IP packet. Other values are malformed. Malformed packets are dropped and MAY trigger a rate-limited `DIAGNOSTIC`, and repeated violations MAY reset the flow with `IP_MALFORMED_PACKET`. A malformed control message is a stream error.
 
-Payload length must match the IP packet length from the IP header. Trailing or missing bytes are malformed.
+Payload length MUST match the IP packet length from the IP header. Trailing or missing bytes are malformed.
 
 ## 10.5 Datagram framing and RIN fragmentation
 
@@ -119,17 +119,17 @@ offset:varint
 fragment_data
 ```
 
-`packet_id` is chosen by the sender, increases monotonically per IP flow, and must not be reused within the reassembly timeout. `total_length` is the full IP packet length, and `offset` is a byte offset. All fragments of one packet share the same `packet_id` and `total_length`.
+`packet_id` is chosen by the sender, increases monotonically per IP flow, and MUST NOT be reused within the reassembly timeout. `total_length` is the full IP packet length, and `offset` is a byte offset. All fragments of one packet share the same `packet_id` and `total_length`.
 
-A sender fragments a packet when it does not fit in the effective datagram payload. It should use the largest fragments that fit, with all fragments except the last equal in size. A receiver must validate:
+A sender fragments a packet when it does not fit in the effective datagram payload. It SHOULD use the largest fragments that fit, with all fragments except the last equal in size. A receiver MUST validate:
 - `total_length` is at most the MTU and at most 65535.
 - `offset + fragment_data_length` is at most `total_length`.
 - No overlapping fragment bytes disagree.
 - The completed packet is a valid IP packet.
 
-Reassembly is capped at 64 concurrent packets and 1 MiB per flow, with a 5-second timeout from the first fragment. Identical duplicate fragments are ignored, while conflicting duplicates discard the entire packet. Completed packet IDs are remembered for at least the timeout to reject late fragments. Reassembly failure discards the packet, and a persistent stream of conflicting fragments may reset the flow with `REASSEMBLY_FAILED`.
+Reassembly is capped at 64 concurrent packets and 1 MiB per flow, with a 5-second timeout from the first fragment. Identical duplicate fragments are ignored, while conflicting duplicates discard the entire packet. Completed packet IDs are remembered for at least the timeout to reject late fragments. Reassembly failure discards the packet, and a persistent stream of conflicting fragments MAY reset the flow with `REASSEMBLY_FAILED`.
 
-Sending a complete packet larger than the negotiated maximum datagram size is a sender error. The receiver drops it and may send a `DIAGNOSTIC`.
+Sending a complete packet larger than the negotiated maximum datagram size is a sender error. The receiver drops it and MAY send a `DIAGNOSTIC`.
 
 ## 10.6 Validation and forwarding policy
 
@@ -140,23 +140,23 @@ The relay validates every uplink packet before forwarding:
     - Version 6, consistent payload length, well-formed extension chain bounded to at most 8 headers and 1024 bytes, no jumbogram, no IPv6 Home Address option, and no routing header with nonzero segments left.
 - Address checks
     - IPv4-mapped IPv6 addresses (`::ffff:0:0/96`) are rejected as source or destination.
-    - Source and destination must not be unspecified, loopback, multicast source, broadcast source, or otherwise invalid for the direction.
+    - Source and destination MUST NOT be unspecified, loopback, multicast source, broadcast source, or otherwise invalid for the direction.
     - Packet length is at most the interface MTU.
-    - Uplink source and downlink destination must be one of the lease's assigned addresses.
-    - Uplink destination must fall within an allowed remote prefix, a joined multicast group, or an allowed broadcast address. Downlink source must fall within an allowed remote prefix and must not be a reserved client address.
+    - Uplink source and downlink destination MUST be one of the lease's assigned addresses.
+    - Uplink destination MUST fall within an allowed remote prefix, a joined multicast group, or an allowed broadcast address. Downlink source MUST fall within an allowed remote prefix and MUST NOT be a reserved client address.
     - No packet is forwarded between two leases or two client addresses.
 
-These checks apply to every IP fragment using the fields present in that fragment. RIN reassembly happens separately before these checks when a packet was RIN-fragmented. The relay must not reassemble IP fragments unless it forwards the reassembled packet as the same IP packet, since carrying IP fragments intact is required for full Layer 3.
+These checks apply to every IP fragment using the fields present in that fragment. RIN reassembly happens separately before these checks when a packet was RIN-fragmented. The relay MUST NOT reassemble IP fragments unless it forwards the reassembled packet as the same IP packet, since carrying IP fragments intact is REQUIRED for full Layer 3.
 
-TTL and hop-limit handling belong to the gateway's forwarding path rather than the tunnel. The relay must not rewrite DSCP, ECN, transport checksums, or IP payloads in transit. If it generates an ICMP error, it acts as a router with a valid source address and rate limiting.
+TTL and hop-limit handling belong to the gateway's forwarding path rather than the tunnel. The relay MUST NOT rewrite DSCP, ECN, transport checksums, or IP payloads in transit. If it generates an ICMP error, it acts as a router with a valid source address and rate limiting.
 
-Policy failures drop the packet and may send a rate-limited `DIAGNOSTIC` on the control stream. Repeated unauthorized sources may close the IP flow with `AUTHORIZATION_DENIED`.
+Policy failures drop the packet and MAY send a rate-limited `DIAGNOSTIC` on the control stream. Repeated unauthorized sources MAY close the IP flow with `AUTHORIZATION_DENIED`.
 
 ## 10.7 Multicast and broadcast
 
-Multicast receive membership is explicit via `JOIN_GROUP` and `LEAVE_GROUP`, not via client IGMP or MLD packets. The group and any source filter must be allowed by lease policy. Membership is capped at 256 groups and lasts for the flow lifetime. Joining authorizes carriage only and does not automatically install upstream routes or proxy IGMP/MLD.
+Multicast receive membership is explicit via `JOIN_GROUP` and `LEAVE_GROUP`, not via client IGMP or MLD packets. The group and any source filter MUST be allowed by lease policy. Membership is capped at 256 groups and lasts for the flow lifetime. Joining authorizes carriage only and does not automatically install upstream routes or proxy IGMP/MLD.
 
-Downlink multicast is delivered only to joined groups and only for sources matching the filter and remote prefixes. Uplink multicast requires an assigned source and a joined or permitted destination group. IGMP and MLD packets from the client are ordinary IP packets, and the relay must not treat them as authorization.
+Downlink multicast is delivered only to joined groups and only for sources matching the filter and remote prefixes. Uplink multicast requires an assigned source and a joined or permitted destination group. IGMP and MLD packets from the client are ordinary IP packets, and the relay MUST NOT treat them as authorization.
 
 IPv4 limited broadcast and directed broadcast are delivered only when a `BROADCAST` TLV is configured, and dropped otherwise. Multicast sources are invalid, and groups never create a direct client-to-client path.
 

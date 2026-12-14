@@ -1,16 +1,16 @@
 # 17. Conformance and test vectors
 
-A conforming implementation must:
+A conforming implementation MUST:
 - Parse every field with bounds checks and reject non-canonical varints.
 - Implement the mandatory cipher suite and the record and key schedule exactly.
 - Implement the core frames and the service request/response model.
 - Support at least the WebSocket mapping or another mapping suited to its deployment.
-- Implement IPv4 and IPv6 carriage including reliable delivery to claim IP support. Datagram delivery, multicast, and extension services are optional features that must be advertised and negotiated.
+- Implement IPv4 and IPv6 carriage including reliable delivery to claim IP support. Datagram delivery, multicast, and extension services are OPTIONAL features that MUST be advertised and negotiated.
 - Pass the negative tests for malformed frames, flow-control violations, invalid stream states, AEAD failures, oversized inputs, and unauthorized IP packets.
-- For any claimed camouflage profile, never emit Rin-specific bytes before the cover phase finishes, reject any profile the peer did not offer, and fail rather than silently downgrade when a required profile is not selected.
-- For any claimed shape model, derive the same seed and advance the same state from the same record sequence at both endpoints while staying within negotiated padding, delay, and cover-traffic bounds. Shaping is best effort and must not become a correctness dependency.
+- For any claimed camouflage profile, never emit Rin-specific bytes before the cover phase finishes, reject any profile the peer did not offer, and fail rather than silently downgrade when a REQUIRED profile is not selected.
+- For any claimed shape model, derive the same seed and advance the same state from the same record sequence at both endpoints while staying within negotiated padding, delay, and cover-traffic bounds. Shaping is best effort and MUST NOT become a correctness dependency.
 
-Implementations claiming VPN over HTTPS (section 11.6) must also verify:
+Implementations claiming VPN over HTTPS (section 11.6) MUST also verify:
 - A server sends 200 before receiving any request body bytes, and a redirect ends setup without sending `CLIENT_HELLO` or contacting the redirect target.
 - Splitting a record header across HTTP/2 `DATA` frames and combining two records in one frame preserve the same IPv4 and IPv6 packet sequence.
 - Missing IP negotiation, a denied lease, or an OK selecting datagrams leaves host networking unchanged.
@@ -77,6 +77,6 @@ IP control `JOIN_GROUP` for `239.1.2.3` with no source filter:
 capsule length=9
 ```
 
-Cryptographic test vectors (fixed client and server keys, `CH`/`SH` bytes, record ciphertexts, and datagram ciphertexts) should be maintained in a `test-vectors/` directory with a manifest describing inputs and expected outputs. They are not included here yet.
+Cryptographic test vectors (fixed client and server keys, `CH`/`SH` bytes, record ciphertexts, and datagram ciphertexts) SHOULD be maintained in a `test-vectors/` directory with a manifest describing inputs and expected outputs. They are not included here yet.
 
 Interoperability requires at least two independent implementations and a fuzzing campaign over all parsers before a protocol version is declared stable.

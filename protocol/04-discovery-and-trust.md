@@ -32,14 +32,14 @@ Unknown JSON members are ignored. Duplicates are rejected. Missing protocol, ide
 
 ## 4.2 Trust modes
 
-The client must have a trust anchor for the server identity.
+The client MUST have a trust anchor for the server identity.
 - Pinned
-    - The ed25519 identity key is configured locally. Discovery is optional.
+    - The ed25519 identity key is configured locally. Discovery is OPTIONAL.
 - Origin-authenticated
     - The key is learned from a signed discovery document fetched over HTTPS from the origin the client already trusts. The document is cached with its signature and origin.
 
-The token key is an x25519 public key only used to encrypt the client's authentication payload to the server. If token authentication is used and the client has only the identity key, it must fetch discovery to obtain the token key. The server may accept anonymous sessions without a token key if its policy allows.
+The token key is an x25519 public key only used to encrypt the client's authentication payload to the server. If token authentication is used and the client has only the identity key, it MUST fetch discovery to obtain the token key. The server MAY accept anonymous sessions without a token key if its policy allows.
 
 ## 4.3 No downgrade
 
-A client must not fall back from HTTPS to HTTP for discovery, from wss to ws, or from a pinned key to a discovered one. A deployment that permits plain ws permits only the carrier to be unencrypted, with RIN-SEC still protects the records.
+A client MUST NOT fall back from HTTPS to HTTP for discovery, from wss to ws, or from a pinned key to a discovered one. A deployment that permits plain ws permits only the carrier to be unencrypted, with RIN-SEC still protects the records.

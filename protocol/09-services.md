@@ -17,9 +17,9 @@ code:varint        0 on OK, otherwise an error code
 detail:bytes       UTF-8 diagnostic
 ```
 
-On OK, service-specific bytes follow. On ERROR, the service does not start, and the server sends the response and closes its send direction. The client should reset the stream after reading an error.
+On OK, service-specific bytes follow. On ERROR, the service does not start, and the server sends the response and closes its send direction. The client SHOULD reset the stream after reading an error.
 
-A request body must finish within the first 16384 bytes unless the service says otherwise. Anything larger or malformed is `INVALID_REQUEST`. The server must check authentication, policy, and admission before acting on early data.
+A request body MUST finish within the first 16384 bytes unless the service says otherwise. Anything larger or malformed is `INVALID_REQUEST`. The server MUST check authentication, policy, and admission before acting on early data.
 
 | Value | Service |
 | --- | --- |
@@ -48,9 +48,9 @@ host_type:u8     0 = DNS name, 1 = IPv4, 2 = IPv6
 host:bytes       name bytes, or 4/16 address bytes
 ```
 
-A DNS name is lowercase ASCII or punycode, at most 255 bytes, with no trailing dot and no empty labels. The server resolves it with its own resolver, checks every returned address against policy, and dials one vetted numeric address. It must not re-resolve after validation and must not use client-supplied DNS servers.
+A DNS name is lowercase ASCII or punycode, at most 255 bytes, with no trailing dot and no empty labels. The server resolves it with its own resolver, checks every returned address against policy, and dials one vetted numeric address. It MUST NOT re-resolve after validation and MUST NOT use client-supplied DNS servers.
 
-After the request, the client may append early TCP data without waiting for the response. The server buffers at most 16384 bytes of early data and forwards none of it until policy and admission pass. Early data is pipelined over a fresh secure channel, not replayable 0-RTT data.
+After the request, the client MAY append early TCP data without waiting for the response. The server buffers at most 16384 bytes of early data and forwards none of it until policy and admission pass. Early data is pipelined over a fresh secure channel, not replayable 0-RTT data.
 
 After an OK response, the stream carries raw TCP bytes in both directions. `FIN` is a TCP half-close where buffered data flushes first and the opposite direction stays open. `RESET` cancels both directions, and a destination write error resets only that stream.
 
@@ -77,7 +77,7 @@ length:varint
 payload
 ```
 
-On the datagram carrier, the secure datagram header already holds `flow_id` and the payload is the UDP payload. An empty UDP payload is valid. Maximum UDP payload size is 65535 bytes (65507 for IPv4 destinations). The server may enforce smaller destination limits, returning `DATAGRAM_TOO_LARGE` or dropping oversized payloads in datagram mode.
+On the datagram carrier, the secure datagram header already holds `flow_id` and the payload is the UDP payload. An empty UDP payload is valid. Maximum UDP payload size is 65535 bytes (65507 for IPv4 destinations). The server MAY enforce smaller destination limits, returning `DATAGRAM_TOO_LARGE` or dropping oversized payloads in datagram mode.
 
 Delivery modes:
 - Auto (0)
@@ -98,7 +98,7 @@ The IP service is specified in section 10. Its request is a TLV sequence:
 | 0x01 | LEASE | string |
 | 0x02 | MTU | u16 requested, 0 = default |
 | 0x03 | DELIVERY | u8: 0 auto, 1 reliable, 2 datagram-only |
-| 0x04 | GROUP | requested group with optional source filter |
+| 0x04 | GROUP | requested group with OPTIONAL source filter |
 
 OK response:
 

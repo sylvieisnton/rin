@@ -22,7 +22,7 @@ Rin is designed to be:
 - Anonymity from the server
     - The relay server hosting Rin sees the IP packets it forwards.
 - E2E condidentiality through the relay
-    - RSEC protects the client-to-relay hop, however applications that need e2e encryption must use TLS, IPsec, or another e2e mechanism.
+    - RSEC protects the client-to-relay hop, however applications that need e2e encryption MUST use TLS, IPsec, or another e2e mechanism.
 - Layer 2 emulation
     - There is no Ethernet, ARP, or neighbor-discovery proxying.
 - HTTP proxying semantics

@@ -15,11 +15,15 @@
 | Datagram | A carrier provided unreliable message |
 | Lease | An operator configured IP attachment with addresses, routes, and policy |
 
+The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT,
+RECOMMENDED, NOT RECOMMENDED, MAY, and OPTIONAL are to be interpreted as
+described in RFC 2119 and RFC 8174 only when they appear in all capitals.
+
 ## 2.2 Integers
 
 Fixed-width integers are unsigned and big endian.
 
-`varint` is the QUIC variable length integer from RFC 9000 section 16. The first two bits select a 1, 2, 4, or 8 byte encoding. The remaining bits carry a value between 0 and 2^62-1. Encoders and decoders must use shortest encoding and reject non-shortest encoding.
+`varint` is the QUIC variable length integer from RFC 9000 section 16. The first two bits select a 1, 2, 4, or 8 byte encoding. The remaining bits carry a value between 0 and 2^62-1. Encoders and decoders MUST use shortest encoding and reject non-shortest encoding.
 
 ## 2.3 Variable length data
 
@@ -31,7 +35,7 @@ A `TLV` sequence is a concatenation of
 type:varint | length:varint | value:length
 ```
 
-Unknown TLV types are ignored unless a `REQUIRE` TLV lists them as required. A `REQUIRE` value is a sequence of `varint` type numbers. Duplicate singleton TLVs are a protocol error. Repeatable types are identified as such.
+Unknown TLV types are ignored unless a `REQUIRE` TLV lists them as REQUIRED. A `REQUIRE` value is a sequence of `varint` type numbers. Duplicate singleton TLVs are a protocol error. Repeatable types are identified as such.
 
 ## 2.4 Limits
 
@@ -52,8 +56,8 @@ Unknown TLV types are ignored unless a `REQUIRE` TLV lists them as required. A `
 | RIN reassembly per flow | 64 packets or 1 MiB, priority first |
 | Concurrent streams | Negotiated, default 100 |
 
-Smaller limits still apply. A record must fit in one carrier message on message carriers.
+Smaller limits still apply. A record MUST fit in one carrier message on message carriers.
 
 ## 2.5 Reserved values and unknown fields
 
-Reserved bits must be sent as 0. Recievers must ignore unknown reserved bits in known frame types unless this doc says otherwise.
+Reserved bits MUST be sent as 0. Receivers MUST ignore unknown reserved bits in known frame types unless this doc says otherwise.

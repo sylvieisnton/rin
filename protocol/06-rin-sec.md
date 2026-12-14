@@ -24,7 +24,7 @@ Cipher suite 1 is mandatory:
 | Hash and KDF | SHA-256, HKDF (RFC 5869) |
 | AEAD | ChaCha20-Poly1305 (RFC 8439), 16-byte tag |
 
-The all-zero X25519 shared secret must be rejected. Ed25519 verification must use a vetted library and reject non-canonical encodings when the library exposes that option. Implementations must not write their own group logic.
+The all-zero X25519 shared secret MUST be rejected. Ed25519 verification MUST use a vetted library and reject non-canonical encodings when the library exposes that option. Implementations MUST NOT write their own group logic.
 
 ## 6.3 Handshake messages
 
@@ -60,7 +60,7 @@ auth_ct:bytes                 AEAD ciphertext; empty for auth_method 0
 
 `auth_ct` is the last field, and `CH_prefix` is every byte before `auth_ct`. `version_min` and `version_max` put the major version in the high byte and minor in the low byte, with `version_min` less than or equal to `version_max`.
 
-The client must generate a fresh `client_eph` and `client_nonce` for every `CLIENT_HELLO`, including retries. Reusing either is a cryptographic error.
+The client MUST generate a fresh `client_eph` and `client_nonce` for every `CLIENT_HELLO`, including retries. Reusing either is a cryptographic error.
 
 ### 6.3.2 Token authentication
 
@@ -93,7 +93,7 @@ auth_nonce = 12 zero bytes
 auth_ct    = ChaCha20-Poly1305(auth_key, auth_nonce, auth_payload, CH_prefix)
 ```
 
-The zero nonce is safe because `auth_key` is unique per fresh `client_eph` and `client_nonce`. Both must be fresh. The server decrypts with its X25519 token private key and rejects on any failure.
+The zero nonce is safe because `auth_key` is unique per fresh `client_eph` and `client_nonce`. Both MUST be fresh. The server decrypts with its X25519 token private key and rejects on any failure.
 
 The server verifies, in order:
 1. `server_key_id` matches its identity key.
@@ -104,7 +104,7 @@ The server verifies, in order:
 6. `client_sig` verifies over the reconstructed `signed_data`.
 7. Any retry cookie is valid.
 
-Any failure returns a `SERVER_HELLO` with status `AUTHENTICATION_FAILED` (0x11). The server must not distinguish decryption failure, unknown token, expired token, or bad signature in its response.
+Any failure returns a `SERVER_HELLO` with status `AUTHENTICATION_FAILED` (0x11). The server MUST NOT distinguish decryption failure, unknown token, expired token, or bad signature in its response.
 
 For `auth_method = 0`, `auth_ct` is empty and the server accepts only if its policy permits anonymous access. For `auth_method = 2`, a PAKE extension defines `auth_ct`. Version 1 does not define one.
 
@@ -126,11 +126,11 @@ The server signature is:
 signed_data = "rin-sh-v1" || SHA-256(CH) || SH_prefix
 ```
 
-`SH_prefix` is every byte of `SERVER_HELLO` before `server_sig`. The client must verify this signature with the trusted server identity key before using any server key. On nonzero status, `server_eph` must be 32 zero bytes, the client must not derive keys or send further records, and the server closes the carrier after sending the record.
+`SH_prefix` is every byte of `SERVER_HELLO` before `server_sig`. The client MUST verify this signature with the trusted server identity key before using any server key. On nonzero status, `server_eph` MUST be 32 zero bytes, the client MUST NOT derive keys or send further records, and the server closes the carrier after sending the record.
 
 ### 6.3.4 RETRY
 
-A server under load may send record type 0x06:
+A server under load MAY send record type 0x06:
 
 ```text
 retry_nonce:32
@@ -138,7 +138,7 @@ cookie:bytes
 server_sig:64
 ```
 
-The signature input is `"rin-retry-v1" || retry_nonce || cookie`, verified by the client with the server identity key. The cookie is opaque to the client and is an HMAC over the client address, retry nonce, and a short timestamp keyed by a server secret. The client retries with a fresh `CLIENT_HELLO` containing the nonce and cookie. If the client cannot verify the `RETRY` signature, it must close the session rather than resend.
+The signature input is `"rin-retry-v1" || retry_nonce || cookie`, verified by the client with the server identity key. The cookie is opaque to the client and is an HMAC over the client address, retry nonce, and a short timestamp keyed by a server secret. The client retries with a fresh `CLIENT_HELLO` containing the nonce and cookie. If the client cannot verify the `RETRY` signature, it MUST close the session rather than resend.
 
 ## 6.4 Tokens
 
@@ -152,18 +152,18 @@ The signature is Ed25519 over the ASCII bytes `header_b64 "." payload_b64`. The 
 
 | Claim | Type | Meaning |
 | --- | --- | --- |
-| `ver` | integer | Token format version, must be 1 |
-| `iss` | string | Optional issuer identifier |
-| `aud` | string | Required server audience, matched exactly |
-| `exp` | integer | Required Unix expiry seconds |
-| `nbf` | integer | Optional not-before seconds |
-| `iat` | integer | Optional issued-at seconds |
-| `jti` | string | Optional unique token ID for revocation |
-| `cnf` | string | Required for token auth: `base64url(SHA-256(client public key))` |
-| `allow` | array of strings | Optional socket destination rules |
-| `ip` | array of strings | Optional exact IP lease names |
-| `ext` | object | Optional extension name to version or version list |
-| `limits` | object | Optional operator-defined limits |
+| `ver` | integer | Token format version, MUST be 1 |
+| `iss` | string | OPTIONAL issuer identifier |
+| `aud` | string | REQUIRED server audience, matched exactly |
+| `exp` | integer | REQUIRED Unix expiry seconds |
+| `nbf` | integer | OPTIONAL not-before seconds |
+| `iat` | integer | OPTIONAL issued-at seconds |
+| `jti` | string | OPTIONAL unique token ID for revocation |
+| `cnf` | string | REQUIRED for token auth: `base64url(SHA-256(client public key))` |
+| `allow` | array of strings | OPTIONAL socket destination rules |
+| `ip` | array of strings | OPTIONAL exact IP lease names |
+| `ext` | object | OPTIONAL extension name to version or version list |
+| `limits` | object | OPTIONAL operator-defined limits |
 
 Unknown claims are ignored and grant nothing. An omitted or empty `allow` adds no extra socket restriction, while a nonempty `allow` intersects with server policy. `ip` entries are exact lease names. No wildcard, empty string, or `*` grants IP access. Socket rules never grant IP access, and IP grants never grant socket access.
 
@@ -178,7 +178,7 @@ port      = number / number "-" number
 
 Rules form a union. Token scope intersects server policy and never expands it. Hostnames are matched against the requested name after lowercasing and punycode conversion, not reverse DNS.
 
-A token is valid until `exp`. The server allows at most 30 seconds of clock skew for `nbf` and `iat`, and a session must not outlive `exp`. `cnf` is required for token authentication to prevent bearer replay. Servers should support `jti` revocation.
+A token is valid until `exp`. The server allows at most 30 seconds of clock skew for `nbf` and `iat`, and a session MUST NOT outlive `exp`. `cnf` is REQUIRED for token authentication to prevent bearer replay. Servers SHOULD support `jti` revocation.
 
 ## 6.5 Key schedule
 
@@ -239,11 +239,11 @@ pad   = 00000000 || be64(seq)       (12 bytes)
 nonce = iv[n] XOR pad
 ```
 
-An `APPLICATION` record plaintext holds one or more complete frames. Frames must not span records, and an empty `APPLICATION` record is a protocol error.
+An `APPLICATION` record plaintext holds one or more complete frames. Frames MUST NOT span records, and an empty `APPLICATION` record is a protocol error.
 
 `FINISHED`, `APPLICATION`, and `KEY_UPDATE` share one sequence number per direction. `KEY_UPDATE` consumes a sequence number, and the new key resets the sequence to 0. Because records arrive in carrier order, there are no sequence gaps on the reliable carrier.
 
-A sender must rekey before 2^23 records or 2^30 bytes under one key, whichever comes first. A `KEY_UPDATE` record carries the plaintext `generation:u32` (big-endian) protected with the old key. The receiver checks that it equals the current generation plus one, derives the next key, and switches its receive key. The sender switches its send key after sending the record. Each direction rekeys independently.
+A sender MUST rekey before 2^23 records or 2^30 bytes under one key, whichever comes first. A `KEY_UPDATE` record carries the plaintext `generation:u32` (big-endian) protected with the old key. The receiver checks that it equals the current generation plus one, derives the next key, and switches its receive key. The sender switches its send key after sending the record. Each direction rekeys independently.
 
 ## 6.7 Datagram protection
 
@@ -266,17 +266,17 @@ nonce = flow_iv XOR pad
 
 `flow_key` and `flow_iv` are derived for `(generation, flow_id)` as in section 6.5. Each flow has its own packet-number space starting at 0. A receiver keeps a 64-entry sliding replay window per `(flow, generation)` and drops duplicates or packets older than the window.
 
-After a `KEY_UPDATE`, datagrams from the previous generation are accepted for at most 30 seconds, and older generations are dropped. A sender must rekey before `packet_number` reaches 2^31. Unknown flow IDs are dropped silently.
+After a `KEY_UPDATE`, datagrams from the previous generation are accepted for at most 30 seconds, and older generations are dropped. A sender MUST rekey before `packet_number` reaches 2^31. Unknown flow IDs are dropped silently.
 
 ## 6.8 FINISHED, retry, and failure handling
 
-Right after a successful `SERVER_HELLO`, the server sends a `FINISHED` record (type 0x03, sequence 0) whose plaintext is its 32-byte `verify_data`. The client verifies it and sends its own `FINISHED`. Neither side may process `APPLICATION` records from the peer before verifying the peer's `FINISHED`, though either side may send `APPLICATION` records right after its own `FINISHED`.
+Right after a successful `SERVER_HELLO`, the server sends a `FINISHED` record (type 0x03, sequence 0) whose plaintext is its 32-byte `verify_data`. The client verifies it and sends its own `FINISHED`. Neither side MAY process `APPLICATION` records from the peer before verifying the peer's `FINISHED`, though either side MAY send `APPLICATION` records right after its own `FINISHED`.
 
-If a client receives a `SERVER_HELLO` with a nonzero status, it closes the carrier. If the server cannot parse a `CLIENT_HELLO`, it may send a plaintext `HANDSHAKE_CLOSE` record:
+If a client receives a `SERVER_HELLO` with a nonzero status, it closes the carrier. If the server cannot parse a `CLIENT_HELLO`, it MAY send a plaintext `HANDSHAKE_CLOSE` record:
 
 ```text
 code:varint
 reason:bytes
 ```
 
-`reason` is untrusted diagnostic text and must not be shown as authenticated. Authentication failures are reported only via `AUTHENTICATION_FAILED` in a signed `SERVER_HELLO` or by closing the carrier. Any AEAD failure is fatal, and the receiver closes the carrier without sending a response.
+`reason` is untrusted diagnostic text and MUST NOT be shown as authenticated. Authentication failures are reported only via `AUTHENTICATION_FAILED` in a signed `SERVER_HELLO` or by closing the carrier. Any AEAD failure is fatal, and the receiver closes the carrier without sending a response.
