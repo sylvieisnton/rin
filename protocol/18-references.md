@@ -1,0 +1,23 @@
+# 18. References
+
+- RFC 2119, RFC 8174: requirement keywords.
+- RFC 7748: X25519.
+- RFC 8032: Ed25519.
+- RFC 5869: HKDF.
+- RFC 8439: ChaCha20-Poly1305.
+- RFC 9000, RFC 9001: QUIC and QUIC-TLS.
+- RFC 8446: TLS 1.3.
+- RFC 6455: WebSocket.
+- RFC 9218: Extensible Prioritization.
+- RFC 8200, RFC 791: IPv6 and IPv4.
+- RFC 4443: ICMPv6.
+- RFC 1112, RFC 3376, RFC 3810: multicast and group management.
+- RFC 4604: source-specific multicast.
+- RFC 9297: HTTP datagrams.
+- RFC 9110, RFC 9112, RFC 9113, RFC 9114: HTTP semantics, HTTP/1.1, HTTP/2, HTTP/3.
+- RFC 9220: bootstrapping WebSockets with HTTP/2 and HTTP/3.
+- RFC 9250: DNS over dedicated QUIC connections.
+- RFC 8489, RFC 8656: STUN and TURN.
+- RFC 5321: SMTP; OASIS MQTT 5.0: MQTT.
+- RFC 8446 section 5: TLS record sizing.
+- W3C WebTransport and WebRTC specifications for carrier setup.

@@ -1,0 +1,79 @@
+# 16. Registries
+
+All values are assigned by this document or by future registrations.
+
+## 16.1 Record types
+
+| Range | Use |
+| --- | --- |
+| 0x01-0x07 | Defined in section 6.3 |
+| 0x08-0x7f | Reserved, critical |
+| 0x80-0xff | Extension-defined |
+
+## 16.2 Frame types
+
+| Range | Use |
+| --- | --- |
+| 0x00-0x0c | Core mux (section 7.3) |
+| 0x0d-0x3f | Reserved, critical |
+| 0x40-0x7f | Service-specific |
+| 0x80-0xff | Extension-defined |
+| 0x100+ | Extension-defined (varint) |
+
+## 16.3 Service IDs
+
+| Range | Use |
+| --- | --- |
+| 0x01-0x05 | Core services (section 9.1) |
+| 0x06-0x7f | Reserved |
+| 0x80+ | Extension-defined |
+
+## 16.4 Error codes
+
+Defined in section 7.6. Ranges are 0x00-0x1f core, 0x20-0x3f authentication, 0x40-0x5f IP, 0x60-0x7f extensions, and 0x80-0xff private use.
+
+## 16.5 Transport parameter TLV types
+
+Defined in section 8.1. 0x00-0x09 and 0x0b-0x10 are assigned, 0x0a and 0x11-0x7f are reserved, and 0x80+ are extension-defined.
+
+## 16.6 IP configuration TLV types
+
+Defined in section 10.3. 0x00-0x0e are assigned, 0x0f-0x7f are reserved, and 0x80+ are extension-defined.
+
+## 16.7 Feature bits
+
+Defined in section 8.2. 0x0001-0x0080 are assigned, and all other bits are reserved.
+
+## 16.8 Delivery modes
+
+| Value | Name |
+| --- | --- |
+| 0 | AUTO |
+| 1 | RELIABLE |
+| 2 | DATAGRAM_ONLY |
+
+## 16.9 Authentication methods
+
+| Value | Name |
+| --- | --- |
+| 0 | NONE (anonymous, policy permitting) |
+| 1 | TOKEN (Ed25519 capability token with proof of possession) |
+| 2 | PAKE (extension-defined, not defined in version 1) |
+
+## 16.10 Datagram record types
+
+| Value | Name |
+| --- | --- |
+| 0x81 | Protected datagram payload |
+
+All other values are reserved.
+
+## 16.11 Camouflage profiles
+
+Defined in section 5.3. 0 is `none`, 1-10 are standard profiles, 16-31 are reserved for future standard profiles, and 32-255 are private use.
+
+## 16.12 Padding and timing modes
+
+Padding modes (section 5.6): 0 `exact`, 1 `bounded`, 2 `adaptive`, 3 `none`, 4 `shape`.
+
+Timing modes (section 5.7): 0 `none`, 1 `coalesce`, 2 `jitter`, 3 `imitate`, 4 `shape`.

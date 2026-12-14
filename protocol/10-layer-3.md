@@ -1,0 +1,186 @@
+# 10. Layer 3 networking
+
+## 10.1 Model
+
+The IP service is a point-to-point Layer 3 interface. It carries complete IPv4 and IPv6 packets, including any IP protocol number, ICMP/ICMPv6, and IP fragments. It does not emulate Ethernet, ARP, or generic neighbor discovery. The relay forwards packets between the lease's tunnel and an operator-configured gateway, and does not create a client-to-client mesh.
+
+Each IP flow has:
+- A server-assigned `flow_id` for datagram demux
+- An interface MTU
+- One or more assigned client addresses
+- Remote prefixes and routes
+- Optional multicast or broadcast membership
+- A delivery mode
+- A reliable control stream for the lifetime of the flow
+
+## 10.2 Setup and lifetime
+
+The IP request names an exact lease from the token's `ip` grants. The server must not reveal whether an unrequested lease exists. Unauthorized requests return `AUTHORIZATION_DENIED`, and unavailable leases return `IP_ADDRESS_NOT_AVAILABLE`.
+
+Delivery modes:
+- Reliable (1)
+    - All packets travel as length-prefixed capsules on the IP stream.
+- Datagram (2)
+    - Packets travel as protected datagrams while the reliable stream stays open for control messages and service lifetime.
+- Auto (0)
+    - The server picks datagram mode if a datagram carrier exists and the negotiated datagram size can fit the MTU, otherwise reliable mode. The choice is fixed for the flow, and packets are never split across modes.
+
+The IP stream is bidirectional. `FIN` closes only the sender's direction while the other direction may continue until it also sends `FIN`. `RESET` cancels both directions and releases the lease, as does session close. The lease ends at its expiry or the token's `exp`, whichever comes first, at which point the server sends a `DIAGNOSTIC` and closes the flow.
+
+## 10.3 Configuration TLVs
+
+The OK response's `config` is a TLV sequence:
+
+| Type | Name | Value |
+| --- | --- | --- |
+| 0x00 | REQUIRE | varint type list |
+| 0x02 | MTU | u16 |
+| 0x03 | DELIVERY | u8 |
+| 0x04 | GROUP | accepted group membership |
+| 0x05 | ADDRESS | `family:u8 \| prefix_len:u8 \| flags:u8 \| addr` |
+| 0x06 | ROUTE | see below |
+| 0x07 | GATEWAY | `family:u8 \| addr` |
+| 0x08 | MAX_DATAGRAM_SIZE | u32 |
+| 0x09 | LEASE_EXPIRY | u64 Unix seconds |
+| 0x0a | SERVER_NAME | string |
+| 0x0b | DNS_SERVER | `family:u8 \| addr \| port:u16` |
+| 0x0c | BROADCAST | `family:u8 \| addr` |
+| 0x0d | LINK_LOCAL | `family:u8 \| addr` |
+| 0x0e | PREFIX | `family:u8 \| prefix_len:u8 \| flags:u8 \| prefix` |
+
+`family` is 1 for IPv4 (4-byte address) and 2 for IPv6 (16-byte address). Address flags are 0x01 preferred, 0x02 deprecated, and 0x04 temporary. Prefix flags are 0x01 on-link, 0x02 autonomous, and 0x04 no-default.
+
+`ROUTE` value:
+
+```text
+family:u8
+prefix_len:u8
+flags:u8          0x01 gateway present, 0x02 blackhole, 0x04 on-link
+metric:u16
+destination:4 or 16 bytes
+gateway:0, 4 or 16 bytes   present only with flag 0x01
+```
+
+`GROUP` value:
+
+```text
+family:u8
+group:4 or 16 bytes
+filter:u8         0 = any source, 1 = include, 2 = exclude
+source_count:varint
+sources:4 or 16 bytes each
+```
+
+Configuration is informational for the client stack and authoritative for relay policy. A `ROUTE` TLV never grants access beyond the lease's allowed remote prefixes. Assigned addresses are exact, and a prefix does not authorize extra source addresses.
+
+## 10.4 Reliable packet framing and control
+
+On the IP stream, each unit is:
+
+```text
+length:varint
+payload:length
+```
+
+If the first payload byte is `0x00`, it is a control message:
+
+```text
+0x00
+control_type:u8
+body
+```
+
+Control types:
+
+| Value | Name | Body |
+| --- | --- | --- |
+| 0x01 | JOIN_GROUP | GROUP value |
+| 0x02 | LEAVE_GROUP | `family:u8 \| group` |
+| 0x03 | SET_MTU | `mtu:u16` |
+| 0x04 | CONFIG_UPDATE | `config:bytes` (TLV sequence) |
+| 0x05 | DIAGNOSTIC | `code:varint \| detail:bytes` |
+| 0x06 | GROUP_STATUS | `family:u8 \| group \| status:u8 \| code:varint` |
+
+Control messages are at most 1024 bytes. Status values are 0 joined, 1 left, 2 denied, and 3 error. In datagram mode, the reliable stream stays open only for control messages and lifetime management.
+
+Any other first byte with high nibble 4 or 6 is an IP packet. Other values are malformed. Malformed packets are dropped and may trigger a rate-limited `DIAGNOSTIC`, and repeated violations may reset the flow with `IP_MALFORMED_PACKET`. A malformed control message is a stream error.
+
+Payload length must match the IP packet length from the IP header. Trailing or missing bytes are malformed.
+
+## 10.5 Datagram framing and RIN fragmentation
+
+In datagram mode, each datagram payload is either a complete IP packet (first nibble 4 or 6) or a RIN fragment:
+
+```text
+0x00
+packet_id:varint
+total_length:varint
+offset:varint
+fragment_data
+```
+
+`packet_id` is chosen by the sender, increases monotonically per IP flow, and must not be reused within the reassembly timeout. `total_length` is the full IP packet length, and `offset` is a byte offset. All fragments of one packet share the same `packet_id` and `total_length`.
+
+A sender fragments a packet when it does not fit in the effective datagram payload. It should use the largest fragments that fit, with all fragments except the last equal in size. A receiver must validate:
+- `total_length` is at most the MTU and at most 65535.
+- `offset + fragment_data_length` is at most `total_length`.
+- No overlapping fragment bytes disagree.
+- The completed packet is a valid IP packet.
+
+Reassembly is capped at 64 concurrent packets and 1 MiB per flow, with a 5-second timeout from the first fragment. Identical duplicate fragments are ignored, while conflicting duplicates discard the entire packet. Completed packet IDs are remembered for at least the timeout to reject late fragments. Reassembly failure discards the packet, and a persistent stream of conflicting fragments may reset the flow with `REASSEMBLY_FAILED`.
+
+Sending a complete packet larger than the negotiated maximum datagram size is a sender error. The receiver drops it and may send a `DIAGNOSTIC`.
+
+## 10.6 Validation and forwarding policy
+
+The relay validates every uplink packet before forwarding:
+- IPv4
+    - Version 4, IHL at least 5, total length matching the tunnel length, valid header checksum (unless explicitly configured to pass unchecked), and well-formed options. Source routing options (LSRR/SSRR) are rejected.
+- IPv6
+    - Version 6, consistent payload length, well-formed extension chain bounded to at most 8 headers and 1024 bytes, no jumbogram, no IPv6 Home Address option, and no routing header with nonzero segments left.
+- Address checks
+    - IPv4-mapped IPv6 addresses (`::ffff:0:0/96`) are rejected as source or destination.
+    - Source and destination must not be unspecified, loopback, multicast source, broadcast source, or otherwise invalid for the direction.
+    - Packet length is at most the interface MTU.
+    - Uplink source and downlink destination must be one of the lease's assigned addresses.
+    - Uplink destination must fall within an allowed remote prefix, a joined multicast group, or an allowed broadcast address. Downlink source must fall within an allowed remote prefix and must not be a reserved client address.
+    - No packet is forwarded between two leases or two client addresses.
+
+These checks apply to every IP fragment using the fields present in that fragment. RIN reassembly happens separately before these checks when a packet was RIN-fragmented. The relay must not reassemble IP fragments unless it forwards the reassembled packet as the same IP packet, since carrying IP fragments intact is required for full Layer 3.
+
+TTL and hop-limit handling belong to the gateway's forwarding path rather than the tunnel. The relay must not rewrite DSCP, ECN, transport checksums, or IP payloads in transit. If it generates an ICMP error, it acts as a router with a valid source address and rate limiting.
+
+Policy failures drop the packet and may send a rate-limited `DIAGNOSTIC` on the control stream. Repeated unauthorized sources may close the IP flow with `AUTHORIZATION_DENIED`.
+
+## 10.7 Multicast and broadcast
+
+Multicast receive membership is explicit via `JOIN_GROUP` and `LEAVE_GROUP`, not via client IGMP or MLD packets. The group and any source filter must be allowed by lease policy. Membership is capped at 256 groups and lasts for the flow lifetime. Joining authorizes carriage only and does not automatically install upstream routes or proxy IGMP/MLD.
+
+Downlink multicast is delivered only to joined groups and only for sources matching the filter and remote prefixes. Uplink multicast requires an assigned source and a joined or permitted destination group. IGMP and MLD packets from the client are ordinary IP packets, and the relay must not treat them as authorization.
+
+IPv4 limited broadcast and directed broadcast are delivered only when a `BROADCAST` TLV is configured, and dropped otherwise. Multicast sources are invalid, and groups never create a direct client-to-client path.
+
+## 10.8 MTU and path MTU
+
+The interface MTU is 1280 to 65535. IPv6 requires at least 1280 even when the datagram carrier is smaller, with RIN fragmentation handling the difference. Packets larger than the MTU are dropped (uplink with an `IP_MTU_EXCEEDED` diagnostic, downlink silently) and never truncated.
+
+The client stack handles IPv4/IPv6 fragmentation, PMTU discovery, and TCP MSS adjustment as usual, while the relay's gateway generates normal ICMP errors. Because the RIN fragment layer sits below IP and reassembles before injection, it does not change IP-level fragmentation semantics.
+
+## 10.9 Isolation and tenancy
+
+All configured client addresses across leases are reserved. One lease cannot reach, spoof, or receive traffic for another lease's address even if a route would match. Each lease allows one exclusive active attachment, and an occupied lease returns `IP_ADDRESS_NOT_AVAILABLE`. Multicast groups do not create a client mesh.
+
+## 10.10 Errors and diagnostics
+
+| Condition | Result |
+| --- | --- |
+| Unauthorized lease | AUTHORIZATION_DENIED |
+| Lease busy or absent | IP_ADDRESS_NOT_AVAILABLE |
+| Group not allowed | GROUP_STATUS denied / IP_GROUP_NOT_ALLOWED |
+| Oversized packet | Drop, IP_MTU_EXCEEDED diagnostic |
+| Malformed IP packet | Drop, IP_MALFORMED_PACKET diagnostic |
+| Failed reassembly | Drop, REASSEMBLY_FAILED if persistent |
+| Datagram too large | Drop, DATAGRAM_TOO_LARGE |
+| Lease or token expired | Close flow with AUTHORIZATION_DENIED |
+
+Diagnostics are rate limited and never contain packet payloads or secrets.
