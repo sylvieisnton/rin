@@ -118,16 +118,9 @@ pub enum Frame<'a> {
 pub enum FrameError {
     TruncatedHeader,
     NonCanonicalVarint,
-    BodyPastEnd {
-        declared: u64,
-        available: usize,
-    },
-    UnknownCritical {
-        ty: u64,
-    },
-    InvalidBody {
-        ty: u64,
-    },
+    BodyPastEnd { declared: u64, available: usize },
+    UnknownCritical { ty: u64 },
+    InvalidBody { ty: u64 },
 }
 
 impl FrameError {

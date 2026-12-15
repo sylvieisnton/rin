@@ -73,10 +73,7 @@ impl<'a> Record<'a> {
 pub enum RecordError {
     TruncatedHeader,
     NonCanonicalVarint,
-    BodyPastEnd {
-        declared: u64,
-        available: usize,
-    },
+    BodyPastEnd { declared: u64, available: usize },
 }
 
 pub fn records(input: &[u8]) -> RecordIter<'_> {
