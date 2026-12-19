@@ -8,6 +8,8 @@ pub mod frame;
 pub mod handshake;
 pub mod params;
 pub mod record;
+#[cfg(feature = "crypto")]
+pub mod secure;
 pub mod varint;
 
 pub use codec::{IterPair, Pair, ReadError, Reader, pairs};
@@ -18,6 +20,8 @@ pub use handshake::{
 };
 pub use params::{AuthMethodParam, Extension, Param, ParamsError, Profile, Service, SessionParams};
 pub use record::{Record, RecordError, RecordType, records};
+#[cfg(feature = "crypto")]
+pub use secure::{DatagramRecord, OpenedRecord, RecordCipher, ReplayWindow, SecureError};
 pub use varint::{
     DecodeError as VarIntDecodeError, EncodeError as VarIntEncodeError, MAX as VARINT_MAX,
 };
