@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 pub mod codec;
+#[cfg(feature = "crypto")]
+pub mod crypto;
 pub mod error;
 pub mod frame;
 pub mod handshake;

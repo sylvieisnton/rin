@@ -603,7 +603,7 @@ fn read_u32(ty: u64, value: &[u8]) -> Result<u32, ParamsError> {
 
 fn read_u64(ty: u64, value: &[u8]) -> Result<u64, ParamsError> {
     let bytes: [u8; 8] = value.try_into().map_err(|_| ParamsError::InvalidLength {
-        ty: ty,
+        ty,
         expected: 8,
         actual: value.len(),
     })?;
