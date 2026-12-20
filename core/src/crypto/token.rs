@@ -1,15 +1,14 @@
 use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use serde::Deserialize;
-use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
-use super::{CryptoError, ed25519_verify};
+use super::json::{JsonError, parse_no_duplicates};
+use super::{CryptoError, ed25519_verify, sha256};
 
 pub const MAX_TOKEN_SIZE: usize = 4096;
 pub const MAX_TOKEN_PAYLOAD_SIZE: usize = 4096;
-
-const DUPLICATE_KEY: &str = "duplicate object key";
+pub const MAX_CLOCK_SKEW: u64 = 30;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,26 +20,79 @@ struct TokenHeader {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct TokenClaims {
     pub ver: u64,
-    #[serde(default)]
+    #[serde(default, rename = "iss")]
     pub issuer: Option<String>,
+    #[serde(rename = "aud")]
     pub audience: String,
+    #[serde(rename = "exp")]
     pub expiry: u64,
-    #[serde(default)]
+    #[serde(default, rename = "nbf")]
     pub before: Option<u64>,
-    #[serde(default)]
+    #[serde(default, rename = "iat")]
     pub issued: Option<u64>,
-    #[serde(default)]
+    #[serde(default, rename = "jti")]
     pub json_tid: Option<String>,
-    #[serde(default)]
+    #[serde(default, rename = "cnf")]
     pub confirmation: Option<String>,
     #[serde(default)]
     pub allow: Option<Vec<String>>,
     #[serde(default)]
     pub ip: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, rename = "ext")]
     pub extensions: Option<Value>,
     #[serde(default)]
     pub limits: Option<Value>,
+}
+
+impl TokenClaims {
+    pub fn validate_audience(&self, audience: &str) -> Result<(), TokenError> {
+        if self.audience == audience {
+            Ok(())
+        } else {
+            Err(TokenError::AudienceMismatch)
+        }
+    }
+
+    pub fn validate_time(&self, now: u64) -> Result<(), TokenError> {
+        if now >= self.expiry {
+            return Err(TokenError::Expired {
+                now,
+                expiry: self.expiry,
+            });
+        }
+        for (claim, value) in [("nbf", self.before), ("iat", self.issued)] {
+            if let Some(value) = value
+                && value > now.saturating_add(MAX_CLOCK_SKEW)
+            {
+                return Err(TokenError::NotYetValid {
+                    claim,
+                    now,
+                    not_before: value,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn validate_confirmation(&self, client_public: &[u8; 32]) -> Result<(), TokenError> {
+        let confirmation = self
+            .confirmation
+            .as_deref()
+            .ok_or(TokenError::MissingConfirmation)?;
+        let decoded = decode_base64url(confirmation).ok_or(TokenError::InvalidConfirmation)?;
+        if decoded == sha256(client_public) {
+            Ok(())
+        } else {
+            Err(TokenError::InvalidConfirmation)
+        }
+    }
+}
+
+fn decode_base64url(input: &str) -> Option<Vec<u8>> {
+    URL_SAFE_NO_PAD
+        .decode(input)
+        .or_else(|_| URL_SAFE.decode(input))
+        .ok()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -164,6 +216,11 @@ pub enum TokenError {
     InvalidClaim { claim: &'static str },
     UnsupportedVersion { version: u64 },
     InvalidSignatureLength { len: usize },
+    Expired { now: u64, expiry: u64 },
+    NotYetValid { claim: &'static str, now: u64, not_before: u64 },
+    AudienceMismatch,
+    MissingConfirmation,
+    InvalidConfirmation,
     Crypto(CryptoError),
 }
 
@@ -174,101 +231,8 @@ impl From<CryptoError> for TokenError {
 }
 
 fn parse_json(input: &[u8]) -> Result<Value, TokenError> {
-    let value: NoDuplicateValue = serde_json::from_slice(input).map_err(|error| {
-        if error.to_string().contains(DUPLICATE_KEY) {
-            TokenError::DuplicateKey
-        } else {
-            TokenError::InvalidJson
-        }
-    })?;
-    Ok(value.0)
-}
-
-struct NoDuplicateValue(Value);
-
-impl<'de> Deserialize<'de> for NoDuplicateValue {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        deserializer.deserialize_any(NoDuplicateVisitor)
-    }
-}
-
-struct NoDuplicateVisitor;
-
-impl<'de> Visitor<'de> for NoDuplicateVisitor {
-    type Value = NoDuplicateValue;
-
-    fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter.write_str("any JSON value")
-    }
-
-    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
-        Ok(NoDuplicateValue(Value::Bool(value)))
-    }
-
-    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
-        Ok(NoDuplicateValue(Value::from(value)))
-    }
-
-    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
-        Ok(NoDuplicateValue(Value::from(value)))
-    }
-
-    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {
-        Ok(NoDuplicateValue(Value::from(value)))
-    }
-
-    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-    where
-        E: de::Error,
-    {
-        Ok(NoDuplicateValue(Value::String(value.to_owned())))
-    }
-
-    fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
-        Ok(NoDuplicateValue(Value::String(value)))
-    }
-
-    fn visit_none<E>(self) -> Result<Self::Value, E> {
-        Ok(NoDuplicateValue(Value::Null))
-    }
-
-    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        NoDuplicateValue::deserialize(deserializer)
-    }
-
-    fn visit_unit<E>(self) -> Result<Self::Value, E> {
-        Ok(NoDuplicateValue(Value::Null))
-    }
-
-    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-    where
-        A: SeqAccess<'de>,
-    {
-        let mut values = Vec::new();
-        while let Some(value) = seq.next_element::<NoDuplicateValue>()? {
-            values.push(value.0);
-        }
-        Ok(NoDuplicateValue(Value::Array(values)))
-    }
-
-    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        let mut object = serde_json::Map::new();
-        while let Some(key) = map.next_key::<String>()? {
-            if object.contains_key(&key) {
-                return Err(de::Error::custom(DUPLICATE_KEY));
-            }
-            let value = map.next_value::<NoDuplicateValue>()?;
-            object.insert(key, value.0);
-        }
-        Ok(NoDuplicateValue(Value::Object(object)))
-    }
+    parse_no_duplicates(input).map_err(|error| match error {
+        JsonError::InvalidJson => TokenError::InvalidJson,
+        JsonError::DuplicateKey => TokenError::DuplicateKey,
+    })
 }

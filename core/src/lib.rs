@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 
-#![forbid(unsafe_code)]
-
+#[cfg(feature = "crypto")]
+pub mod auth;
 pub mod codec;
 #[cfg(feature = "crypto")]
 pub mod crypto;
+#[cfg(feature = "crypto")]
+pub mod discovery;
 pub mod error;
 pub mod frame;
 pub mod handshake;
@@ -14,9 +16,22 @@ pub mod record;
 #[cfg(feature = "crypto")]
 pub mod secure;
 pub mod service;
+pub mod socket;
 pub mod varint;
 
+#[cfg(feature = "crypto")]
+pub use auth::{RetryPolicy, ServerAuthConfig, ServerAuthError, VerifiedClient};
 pub use codec::{IterPair, Pair, ReadError, Reader, pairs};
+#[cfg(feature = "crypto")]
+pub use crypto::retry::{
+    DEFAULT_RETRY_COOKIE_LIFETIME, RETRY_COOKIE_LENGTH, RETRY_CLOCK_TOLERANCE, RetryCookieError,
+    issue_retry_cookie, verify_retry_cookie,
+};
+#[cfg(feature = "crypto")]
+pub use discovery::{
+    CachedDiscovery, DISCOVERY_MEDIA_TYPE, DISCOVERY_PROTOCOL, Discovery, DiscoveryCache,
+    DiscoveryError, DiscoveryProfile, MAX_DISCOVERY_SIZE, MAX_PROFILES, SIGNATURE_HEADER,
+};
 pub use error::ErrorCode;
 pub use frame::{Direction, Frame, FrameError, Urgency, frames};
 pub use handshake::{
@@ -33,6 +48,9 @@ pub use service::{
     CapabilitiesRequest, DeliveryMode, ExtensionRequest, ExtensionResponse, GroupFilter, Host,
     IpFamily, IpGroup, IpRequest, IpResponse, Request, Response, ResponseStatus, ServiceError,
     ServiceId, ServiceRequest, TcpRequest, UdpRequest, UdpResponse,
+};
+pub use socket::{
+    PortRange, Protocol, SocketRule, SocketRuleError, SocketRules, SocketTarget, Target,
 };
 pub use varint::{
     DecodeError as VarIntDecodeError, EncodeError as VarIntEncodeError, MAX as VARINT_MAX,

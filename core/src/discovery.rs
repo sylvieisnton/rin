@@ -1,0 +1,297 @@
+use std::collections::BTreeMap;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::Deserialize;
+
+use crate::crypto::json::{self, JsonError};
+use crate::crypto::{CryptoError, ed25519_verify};
+
+pub const DISCOVERY_MEDIA_TYPE: &str = "application/rin-discovery+json";
+pub const DISCOVERY_PROTOCOL: &str = "rin/1";
+pub const SIGNATURE_HEADER: &str = "Rin-Signature";
+pub const MAX_DISCOVERY_SIZE: usize = 65_536;
+pub const MAX_PROFILES: usize = 32;
+pub const MANDATORY_CIPHER_SUITE: u16 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discovery {
+    pub protocol: String,
+    pub name: Option<String>,
+    pub audience: String,
+    pub identity_key: [u8; 32],
+    pub token_key: [u8; 32],
+    pub endpoints: BTreeMap<String, String>,
+    pub features: Vec<String>,
+    pub cipher_suites: Vec<u16>,
+    pub max_token_size: Option<u64>,
+    pub profiles: Vec<DiscoveryProfile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveryProfile {
+    pub id: u8,
+    pub path: String,
+    pub subprotocol: Option<String>,
+}
+
+impl Discovery {
+    pub fn parse(body: &[u8]) -> Result<Self, DiscoveryError> {
+        if body.len() > MAX_DISCOVERY_SIZE {
+            return Err(DiscoveryError::TooLarge { size: body.len() });
+        }
+        let value = json::parse_no_duplicates(body).map_err(|error| match error {
+            JsonError::InvalidJson => DiscoveryError::InvalidJson,
+            JsonError::DuplicateKey => DiscoveryError::DuplicateKey,
+        })?;
+        let raw: RawDiscovery =
+            serde_json::from_value(value).map_err(|_| DiscoveryError::InvalidDocument)?;
+        raw.validate()
+    }
+
+    pub fn verify(
+        body: &[u8],
+        signature_header: &str,
+        trusted_identity: &[u8; 32],
+    ) -> Result<Self, DiscoveryError> {
+        let signature = parse_signature(signature_header)?;
+        ed25519_verify(trusted_identity, body, &signature).map_err(DiscoveryError::Crypto)?;
+        let document = Self::parse(body)?;
+        if document.identity_key != *trusted_identity {
+            return Err(DiscoveryError::IdentityMismatch);
+        }
+        Ok(document)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedDiscovery {
+    origin: String,
+    body: Vec<u8>,
+    signature: [u8; 64],
+    document: Discovery,
+}
+
+impl CachedDiscovery {
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
+
+    pub fn signature(&self) -> &[u8; 64] {
+        &self.signature
+    }
+
+    pub fn document(&self) -> &Discovery {
+        &self.document
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct DiscoveryCache {
+    entries: BTreeMap<String, CachedDiscovery>,
+}
+
+impl DiscoveryCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self, origin: &str) -> Option<&CachedDiscovery> {
+        self.entries.get(origin)
+    }
+
+    pub fn remove(&mut self, origin: &str) -> Option<CachedDiscovery> {
+        self.entries.remove(origin)
+    }
+
+    pub fn verify_and_store(
+        &mut self,
+        origin: &str,
+        body: &[u8],
+        signature_header: &str,
+        pinned: Option<&[u8; 32]>,
+    ) -> Result<&Discovery, DiscoveryError> {
+        validate_origin(origin)?;
+        let signature = parse_signature(signature_header)?;
+        let cached_identity = self
+            .entries
+            .get(origin)
+            .map(|cached| cached.document.identity_key);
+        let identity = match (pinned, cached_identity) {
+            (Some(pinned), Some(cached)) if *pinned != cached => {
+                return Err(DiscoveryError::IdentityMismatch);
+            }
+            (Some(pinned), _) => *pinned,
+            (None, Some(cached)) => cached,
+            (None, None) => Discovery::parse(body)?.identity_key,
+        };
+        ed25519_verify(&identity, body, &signature).map_err(DiscoveryError::Crypto)?;
+        let document = Discovery::parse(body)?;
+        if document.identity_key != identity {
+            return Err(DiscoveryError::IdentityMismatch);
+        }
+        self.entries.insert(
+            origin.to_owned(),
+            CachedDiscovery {
+                origin: origin.to_owned(),
+                body: body.to_vec(),
+                signature,
+                document,
+            },
+        );
+        Ok(&self.entries.get(origin).expect("just inserted").document)
+    }
+}
+
+#[derive(Deserialize)]
+struct RawDiscovery {
+    protocol: String,
+    #[serde(default)]
+    name: Option<String>,
+    audience: String,
+    identity_key: String,
+    token_key: String,
+    endpoints: BTreeMap<String, String>,
+    #[serde(default)]
+    features: Vec<String>,
+    #[serde(default)]
+    cipher_suites: Vec<u16>,
+    #[serde(default)]
+    max_token_size: Option<u64>,
+    #[serde(default)]
+    profiles: Vec<RawProfile>,
+}
+
+#[derive(Deserialize)]
+struct RawProfile {
+    id: u8,
+    path: String,
+    #[serde(default)]
+    subprotocol: Option<String>,
+}
+
+impl RawDiscovery {
+    fn validate(self) -> Result<Discovery, DiscoveryError> {
+        if self.protocol != DISCOVERY_PROTOCOL {
+            return Err(DiscoveryError::UnsupportedProtocol(self.protocol));
+        }
+        if self.audience.is_empty() {
+            return Err(DiscoveryError::InvalidField("audience"));
+        }
+        let identity_key =
+            decode_key(&self.identity_key).ok_or(DiscoveryError::InvalidKey("identity_key"))?;
+        let token_key =
+            decode_key(&self.token_key).ok_or(DiscoveryError::InvalidKey("token_key"))?;
+        if self.endpoints.is_empty() {
+            return Err(DiscoveryError::MissingEndpoints);
+        }
+        for (endpoint, url) in &self.endpoints {
+            let scheme = if endpoint == "websocket" {
+                "wss://"
+            } else {
+                "https://"
+            };
+            if !url.starts_with(scheme) || url.len() == scheme.len() {
+                return Err(DiscoveryError::InsecureEndpoint {
+                    endpoint: endpoint.clone(),
+                });
+            }
+        }
+        if !self.cipher_suites.is_empty() && !self.cipher_suites.contains(&MANDATORY_CIPHER_SUITE) {
+            return Err(DiscoveryError::InvalidCipherSuites);
+        }
+        if let Some(max) = self.max_token_size
+            && !(1..=crate::crypto::token::MAX_TOKEN_SIZE as u64).contains(&max)
+        {
+            return Err(DiscoveryError::InvalidMaxTokenSize { size: max });
+        }
+        if self.profiles.len() > MAX_PROFILES {
+            return Err(DiscoveryError::TooManyProfiles {
+                count: self.profiles.len(),
+            });
+        }
+        let mut profiles = Vec::with_capacity(self.profiles.len());
+        for raw in self.profiles {
+            if profiles
+                .iter()
+                .any(|profile: &DiscoveryProfile| profile.id == raw.id)
+            {
+                return Err(DiscoveryError::DuplicateProfile(raw.id));
+            }
+            if !raw.path.starts_with('/') || raw.path.contains("://") {
+                return Err(DiscoveryError::InvalidProfilePath(raw.path));
+            }
+            profiles.push(DiscoveryProfile {
+                id: raw.id,
+                path: raw.path,
+                subprotocol: raw.subprotocol,
+            });
+        }
+        Ok(Discovery {
+            protocol: self.protocol,
+            name: self.name,
+            audience: self.audience,
+            identity_key,
+            token_key,
+            endpoints: self.endpoints,
+            features: self.features,
+            cipher_suites: self.cipher_suites,
+            max_token_size: self.max_token_size,
+            profiles,
+        })
+    }
+}
+
+fn decode_key(input: &str) -> Option<[u8; 32]> {
+    let bytes = URL_SAFE_NO_PAD.decode(input).ok()?;
+    bytes.try_into().ok()
+}
+
+fn parse_signature(header: &str) -> Result<[u8; 64], DiscoveryError> {
+    let encoded = header
+        .trim()
+        .strip_prefix("ed25519=")
+        .ok_or(DiscoveryError::UnsupportedSignature)?;
+    let bytes = URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|_| DiscoveryError::UnsupportedSignature)?;
+    bytes
+        .try_into()
+        .map_err(|_| DiscoveryError::UnsupportedSignature)
+}
+
+fn validate_origin(origin: &str) -> Result<(), DiscoveryError> {
+    let rest = origin
+        .strip_prefix("https://")
+        .ok_or(DiscoveryError::InsecureOrigin)?;
+    if rest.is_empty() || rest.contains('/') {
+        return Err(DiscoveryError::InsecureOrigin);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiscoveryError {
+    TooLarge { size: usize },
+    InvalidJson,
+    DuplicateKey,
+    InvalidDocument,
+    UnsupportedProtocol(String),
+    InvalidField(&'static str),
+    InvalidKey(&'static str),
+    MissingEndpoints,
+    InsecureEndpoint { endpoint: String },
+    InvalidCipherSuites,
+    InvalidMaxTokenSize { size: u64 },
+    TooManyProfiles { count: usize },
+    DuplicateProfile(u8),
+    InvalidProfilePath(String),
+    InsecureOrigin,
+    UnsupportedSignature,
+    IdentityMismatch,
+    Crypto(CryptoError),
+}

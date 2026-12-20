@@ -92,6 +92,17 @@ impl<'a> ClientHello<'a> {
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.encode_prefix(out)?;
+        put_bytes(out, self.auth_ct)
+    }
+
+    pub fn prefix(&self) -> Result<Vec<u8>, EncodeError> {
+        let mut out = Vec::new();
+        self.encode_prefix(&mut out)?;
+        Ok(out)
+    }
+
+    pub fn encode_prefix(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         out.extend_from_slice(&self.version_min.to_be_bytes());
         out.extend_from_slice(&self.version_max.to_be_bytes());
         out.extend_from_slice(&self.cipher_suite.to_be_bytes());
@@ -101,9 +112,7 @@ impl<'a> ClientHello<'a> {
         out.push(self.auth_method.to_u8());
         out.extend_from_slice(&self.retry_nonce);
         put_bytes(out, self.cookie)?;
-        put_bytes(out, self.params)?;
-        put_bytes(out, self.auth_ct)?;
-        Ok(())
+        put_bytes(out, self.params)
     }
 }
 
