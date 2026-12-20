@@ -16,6 +16,8 @@ pub mod record;
 #[cfg(feature = "crypto")]
 pub mod secure;
 pub mod service;
+#[cfg(feature = "crypto")]
+pub mod session;
 pub mod socket;
 pub mod varint;
 
@@ -24,7 +26,7 @@ pub use auth::{RetryPolicy, ServerAuthConfig, ServerAuthError, VerifiedClient};
 pub use codec::{IterPair, Pair, ReadError, Reader, pairs};
 #[cfg(feature = "crypto")]
 pub use crypto::retry::{
-    DEFAULT_RETRY_COOKIE_LIFETIME, RETRY_COOKIE_LENGTH, RETRY_CLOCK_TOLERANCE, RetryCookieError,
+    DEFAULT_RETRY_COOKIE_LIFETIME, RETRY_CLOCK_TOLERANCE, RETRY_COOKIE_LENGTH, RetryCookieError,
     issue_retry_cookie, verify_retry_cookie,
 };
 #[cfg(feature = "crypto")]
@@ -48,6 +50,11 @@ pub use service::{
     CapabilitiesRequest, DeliveryMode, ExtensionRequest, ExtensionResponse, GroupFilter, Host,
     IpFamily, IpGroup, IpRequest, IpResponse, Request, Response, ResponseStatus, ServiceError,
     ServiceId, ServiceRequest, TcpRequest, UdpRequest, UdpResponse,
+};
+#[cfg(feature = "crypto")]
+pub use session::{
+    ClientAuth, ClientConfig, RetrySettings, ServerConfig, Session, SessionError, SessionEvent,
+    SessionState,
 };
 pub use socket::{
     PortRange, Protocol, SocketRule, SocketRuleError, SocketRules, SocketTarget, Target,

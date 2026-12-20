@@ -155,14 +155,24 @@ impl<'a> ServerHello<'a> {
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        self.encode_prefix(out)?;
+        out.extend_from_slice(&self.server_sig);
+        Ok(())
+    }
+
+    pub fn prefix(&self) -> Result<Vec<u8>, EncodeError> {
+        let mut out = Vec::new();
+        self.encode_prefix(&mut out)?;
+        Ok(out)
+    }
+
+    pub fn encode_prefix(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         out.extend_from_slice(&self.version.to_be_bytes());
         out.extend_from_slice(&self.cipher_suite.to_be_bytes());
         out.extend_from_slice(&self.server_nonce);
         out.extend_from_slice(&self.server_eph);
         varint::encode_into(self.status.to_wire(), out)?;
-        put_bytes(out, self.params)?;
-        out.extend_from_slice(&self.server_sig);
-        Ok(())
+        put_bytes(out, self.params)
     }
 }
 

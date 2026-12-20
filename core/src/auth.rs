@@ -105,7 +105,9 @@ impl ServerAuthConfig<'_> {
         claims
             .validate_audience(self.audience)
             .map_err(ServerAuthError::Token)?;
-        claims.validate_time(self.now).map_err(ServerAuthError::Token)?;
+        claims
+            .validate_time(self.now)
+            .map_err(ServerAuthError::Token)?;
         claims
             .validate_confirmation(&client_public)
             .map_err(ServerAuthError::Token)?;

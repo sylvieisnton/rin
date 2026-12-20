@@ -60,6 +60,10 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> Result<[u8; 32], CryptoError> {
     Ok(out)
 }
 
+pub fn x25519_public(private: &[u8; 32]) -> [u8; 32] {
+    x25519(*private, x25519_dalek::X25519_BASEPOINT_BYTES)
+}
+
 pub fn x25519_shared(private: &[u8; 32], peer_public: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
     let shared = x25519(*private, *peer_public);
     if shared == [0u8; 32] {
@@ -72,6 +76,10 @@ pub fn x25519_shared(private: &[u8; 32], peer_public: &[u8; 32]) -> Result<[u8; 
 pub fn ed25519_sign(private: &[u8; 32], message: &[u8]) -> [u8; 64] {
     let signing_key = SigningKey::from_bytes(private);
     signing_key.sign(message).to_bytes()
+}
+
+pub fn ed25519_public(private: &[u8; 32]) -> [u8; 32] {
+    SigningKey::from_bytes(private).verifying_key().to_bytes()
 }
 
 pub fn ed25519_verify(

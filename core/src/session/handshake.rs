@@ -1,0 +1,389 @@
+use super::ClientAuth;
+use crate::auth::{RetryPolicy, ServerAuthConfig};
+use crate::crypto::retry::issue_retry_cookie;
+use crate::crypto::{
+    auth_key, derive_traffic_secrets, ed25519_public, ed25519_sign, ed25519_verify,
+    encrypt_client_auth, retry_signed_data, server_hello_signed_data, sha256,
+    token_auth_signed_data, transcript_hash, verify_data, x25519_public, x25519_shared,
+};
+use crate::error::ErrorCode;
+use crate::frame::frames;
+use crate::handshake::{AuthMethod, ClientHello, Retry, ServerHello};
+use crate::mux::{Mux, Role};
+use crate::params::SessionParams;
+use crate::record::{Record, RecordType};
+use crate::secure::{OpenedRecord, RecordCipher};
+use crate::varint;
+
+use super::{Session, SessionError, SessionEvent, SessionState, constant_time_eq, peer_mux_limits};
+
+impl Session {
+    pub fn retry(
+        &mut self,
+        fresh_nonce: [u8; 32],
+        fresh_eph_private: [u8; 32],
+    ) -> Result<(), SessionError> {
+        if self.role != Role::Client || self.state != SessionState::WaitServerHello {
+            return Err(SessionError::WrongState { state: self.state });
+        }
+        if self.retry_nonce == [0; 32] {
+            return Err(SessionError::NoRetryPending);
+        }
+        let client = self.client.as_mut().ok_or(SessionError::WrongRole)?;
+        client.client_nonce = fresh_nonce;
+        client.client_eph_private = fresh_eph_private;
+        self.outbound.clear();
+        self.queue_client_hello()
+    }
+
+    pub fn send_retry(&mut self, retry_nonce: [u8; 32]) -> Result<(), SessionError> {
+        if self.role != Role::Server || self.state != SessionState::WaitClientHello {
+            return Err(SessionError::WrongState { state: self.state });
+        }
+        let server = self.server.clone().ok_or(SessionError::WrongRole)?;
+        let settings = server
+            .retry
+            .as_ref()
+            .ok_or(SessionError::RetryNotConfigured)?;
+        let cookie = issue_retry_cookie(
+            &settings.secret,
+            &settings.address,
+            &retry_nonce,
+            server.now,
+        )?;
+        let mut retry = Retry {
+            retry_nonce,
+            cookie: &cookie,
+            server_sig: [0; 64],
+        };
+        retry.server_sig = ed25519_sign(
+            &server.identity_private,
+            &retry_signed_data(&retry_nonce, &cookie),
+        );
+        let mut body = Vec::new();
+        retry.encode(&mut body)?;
+        self.queue_plaintext(RecordType::RETRY, &body)
+    }
+
+    pub(super) fn receive_record(
+        &mut self,
+        record: Record<'_>,
+        events: &mut Vec<SessionEvent>,
+    ) -> Result<(), SessionError> {
+        match self.state {
+            SessionState::WaitClientHello => self.receive_client_hello(record, events),
+            SessionState::WaitServerHello => self.receive_server_hello(record, events),
+            SessionState::WaitFinished => self.receive_finished(record, events),
+            SessionState::Established | SessionState::Draining => {
+                self.receive_protected(record, events)
+            }
+            SessionState::Closing | SessionState::Closed => Ok(()),
+        }
+    }
+
+    fn receive_client_hello(
+        &mut self,
+        record: Record<'_>,
+        events: &mut Vec<SessionEvent>,
+    ) -> Result<(), SessionError> {
+        if record.ty() == RecordType::HANDSHAKE_CLOSE {
+            let close = crate::handshake::HandshakeClose::parse(record.body())?;
+            events.push(SessionEvent::HandshakeFailed { code: close.code });
+            self.state = SessionState::Closed;
+            return Ok(());
+        }
+        if record.ty() != RecordType::CLIENT_HELLO {
+            return Err(SessionError::UnexpectedRecordType(record.ty().to_u8()));
+        }
+        let hello = ClientHello::parse(record.body())?;
+        let client_eph = hello.client_eph;
+        let peer = SessionParams::parse(hello.params)?;
+        let peer_limits = peer_mux_limits(&peer);
+        let peer_max_record_size = peer.max_record_size() as usize;
+        self.ch_body = record.body().to_vec();
+
+        let server = self.server.clone().ok_or(SessionError::WrongRole)?;
+        if hello.version_min > server.version || hello.version_max < server.version {
+            self.queue_server_hello(ErrorCode::VERSION_NEGOTIATION_FAILED, [0; 32], &[])?;
+            self.state = SessionState::Closing;
+            events.push(SessionEvent::HandshakeFailed {
+                code: ErrorCode::VERSION_NEGOTIATION_FAILED,
+            });
+            return Ok(());
+        }
+        if hello.cipher_suite != server.cipher_suite {
+            self.queue_server_hello(ErrorCode::UNSUPPORTED, [0; 32], &[])?;
+            self.state = SessionState::Closing;
+            events.push(SessionEvent::HandshakeFailed {
+                code: ErrorCode::UNSUPPORTED,
+            });
+            return Ok(());
+        }
+
+        let auth_result = {
+            let retry = server.retry.as_ref().map(|retry| RetryPolicy {
+                secret: &retry.secret,
+                address: &retry.address,
+                max_age: retry.max_age,
+            });
+            ServerAuthConfig {
+                identity_key: ed25519_public(&server.identity_private),
+                token_verify_key: server.token_verify_key,
+                token_private_key: server.token_private_key,
+                audience: &server.audience,
+                now: server.now,
+                allow_anonymous: server.allow_anonymous,
+                retry,
+            }
+            .verify(&hello)
+        };
+        if let Err(error) = auth_result {
+            let code = error.code();
+            self.queue_server_hello(code, [0; 32], &[])?;
+            self.state = SessionState::Closing;
+            events.push(SessionEvent::HandshakeFailed { code });
+            return Ok(());
+        }
+
+        let server_eph = x25519_public(&server.server_eph_private);
+        let sh_body = self.queue_server_hello(ErrorCode::NONE, server_eph, &server.params)?;
+        let shared = x25519_shared(&server.server_eph_private, &client_eph)?;
+        let transcript = transcript_hash(&self.ch_body, &sh_body);
+        let traffic = derive_traffic_secrets(&transcript, &shared)?;
+
+        self.mux = Some(Mux::new(Role::Server, server.mux_limits, peer_limits));
+        self.send_max_record_size = peer_max_record_size;
+        self.transcript = transcript;
+        self.traffic = Some(traffic);
+        self.sh_body = sh_body;
+        self.send_cipher = Some(RecordCipher::new(traffic.s2c)?);
+        self.recv_cipher = Some(RecordCipher::new(traffic.c2s)?);
+        let own_finished = verify_data(&traffic.s2c, &transcript)?;
+        self.queue_protected(RecordType::FINISHED, &own_finished)?;
+        self.state = SessionState::WaitFinished;
+        Ok(())
+    }
+
+    fn receive_server_hello(
+        &mut self,
+        record: Record<'_>,
+        events: &mut Vec<SessionEvent>,
+    ) -> Result<(), SessionError> {
+        match record.ty() {
+            RecordType::RETRY => {
+                let retry = Retry::parse(record.body())?;
+                let client = self.client.as_ref().ok_or(SessionError::WrongRole)?;
+                ed25519_verify(
+                    &client.server_identity,
+                    &retry_signed_data(&retry.retry_nonce, retry.cookie),
+                    &retry.server_sig,
+                )
+                .map_err(|_| SessionError::ServerSignature)?;
+                self.retry_nonce = retry.retry_nonce;
+                self.retry_cookie = retry.cookie.to_vec();
+                events.push(SessionEvent::Retry {
+                    retry_nonce: retry.retry_nonce,
+                    cookie: retry.cookie.to_vec(),
+                });
+                Ok(())
+            }
+            RecordType::SERVER_HELLO => {
+                let hello = ServerHello::parse(record.body())?;
+                let client = self.client.clone().ok_or(SessionError::WrongRole)?;
+                let sh_prefix = hello.prefix()?;
+                ed25519_verify(
+                    &client.server_identity,
+                    &server_hello_signed_data(&self.ch_body, &sh_prefix),
+                    &hello.server_sig,
+                )
+                .map_err(|_| SessionError::ServerSignature)?;
+                if hello.status != ErrorCode::NONE {
+                    events.push(SessionEvent::HandshakeFailed { code: hello.status });
+                    self.state = SessionState::Closed;
+                    return Ok(());
+                }
+                if hello.version < client.version_min || hello.version > client.version_max {
+                    return Err(SessionError::VersionMismatch);
+                }
+                if hello.cipher_suite != client.cipher_suite {
+                    return Err(SessionError::CipherSuiteMismatch);
+                }
+                let peer = SessionParams::parse(hello.params)?;
+                let peer_limits = peer_mux_limits(&peer);
+                let peer_max_record_size = peer.max_record_size() as usize;
+                let shared = x25519_shared(&client.client_eph_private, &hello.server_eph)?;
+                let transcript = transcript_hash(&self.ch_body, record.body());
+                let traffic = derive_traffic_secrets(&transcript, &shared)?;
+
+                self.mux = Some(Mux::new(Role::Client, client.mux_limits, peer_limits));
+                self.send_max_record_size = peer_max_record_size;
+                self.transcript = transcript;
+                self.traffic = Some(traffic);
+                self.sh_body = record.body().to_vec();
+                self.send_cipher = Some(RecordCipher::new(traffic.c2s)?);
+                self.recv_cipher = Some(RecordCipher::new(traffic.s2c)?);
+                self.state = SessionState::WaitFinished;
+                Ok(())
+            }
+            RecordType::HANDSHAKE_CLOSE => {
+                let close = crate::handshake::HandshakeClose::parse(record.body())?;
+                events.push(SessionEvent::HandshakeFailed { code: close.code });
+                self.state = SessionState::Closed;
+                Ok(())
+            }
+            ty => Err(SessionError::UnexpectedRecordType(ty.to_u8())),
+        }
+    }
+
+    fn receive_finished(
+        &mut self,
+        record: Record<'_>,
+        events: &mut Vec<SessionEvent>,
+    ) -> Result<(), SessionError> {
+        let traffic = self
+            .traffic
+            .ok_or(SessionError::WrongState { state: self.state })?;
+        let opened = self
+            .recv_cipher
+            .as_mut()
+            .ok_or(SessionError::WrongState { state: self.state })?
+            .open(record)?;
+        match opened {
+            OpenedRecord::Payload { ty, plaintext } if ty == RecordType::FINISHED => {
+                let peer_secret = match self.role {
+                    Role::Client => &traffic.s2c,
+                    Role::Server => &traffic.c2s,
+                };
+                let expected = verify_data(peer_secret, &self.transcript)?;
+                if !constant_time_eq(&expected, &plaintext) {
+                    return Err(SessionError::InvalidFinished);
+                }
+                if self.role == Role::Client {
+                    let own_finished = verify_data(&traffic.c2s, &self.transcript)?;
+                    self.queue_protected(RecordType::FINISHED, &own_finished)?;
+                }
+                self.state = SessionState::Established;
+                events.push(SessionEvent::HandshakeComplete);
+                Ok(())
+            }
+            OpenedRecord::Payload { ty, .. } => Err(SessionError::UnexpectedRecordType(ty.to_u8())),
+            OpenedRecord::KeyUpdate { .. } => Err(SessionError::UnexpectedRecordType(
+                RecordType::KEY_UPDATE.to_u8(),
+            )),
+        }
+    }
+
+    fn receive_protected(
+        &mut self,
+        record: Record<'_>,
+        events: &mut Vec<SessionEvent>,
+    ) -> Result<(), SessionError> {
+        let opened = self
+            .recv_cipher
+            .as_mut()
+            .ok_or(SessionError::WrongState { state: self.state })?
+            .open(record)?;
+        match opened {
+            OpenedRecord::Payload { ty, plaintext } if ty.is_application() => {
+                for frame in frames(&plaintext) {
+                    let frame = frame?;
+                    let event = self
+                        .mux
+                        .as_mut()
+                        .ok_or(SessionError::WrongState { state: self.state })?
+                        .receive_frame(frame)
+                        .map(SessionEvent::from_mux)?;
+                    match &event {
+                        SessionEvent::ConnectionClose { .. } => self.state = SessionState::Closed,
+                        SessionEvent::GoAway { .. } if self.state == SessionState::Established => {
+                            self.state = SessionState::Draining;
+                        }
+                        _ => {}
+                    }
+                    events.push(event);
+                }
+                Ok(())
+            }
+            OpenedRecord::Payload { ty, .. } => Err(SessionError::UnexpectedRecordType(ty.to_u8())),
+            OpenedRecord::KeyUpdate { generation } => {
+                events.push(SessionEvent::KeyUpdate { generation });
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn queue_client_hello(&mut self) -> Result<(), SessionError> {
+        let client = self.client.clone().ok_or(SessionError::WrongRole)?;
+        let retry_cookie = self.retry_cookie.clone();
+        let client_eph = x25519_public(&client.client_eph_private);
+        let server_key_id = sha256(&client.server_identity);
+        let auth_method = match client.auth {
+            ClientAuth::None => AuthMethod::None,
+            ClientAuth::Token { .. } => AuthMethod::Token,
+        };
+        let mut hello = ClientHello {
+            version_min: client.version_min,
+            version_max: client.version_max,
+            cipher_suite: client.cipher_suite,
+            client_nonce: client.client_nonce,
+            client_eph,
+            server_key_id,
+            auth_method,
+            retry_nonce: self.retry_nonce,
+            cookie: &retry_cookie,
+            params: &client.params,
+            auth_ct: &[],
+        };
+        let prefix = hello.prefix()?;
+        let auth_ct = match &client.auth {
+            ClientAuth::None => Vec::new(),
+            ClientAuth::Token { token, signing_key } => {
+                let shared = x25519_shared(&client.client_eph_private, &client.server_token_key)?;
+                let key = auth_key(&shared, &client.client_nonce, &server_key_id)?;
+                let client_public = ed25519_public(signing_key);
+                let signature = ed25519_sign(
+                    signing_key,
+                    &token_auth_signed_data(token, &client_public, &prefix),
+                );
+                let mut payload = Vec::new();
+                varint::encode_into(token.len() as u64, &mut payload)?;
+                payload.extend_from_slice(token);
+                payload.extend_from_slice(&client_public);
+                payload.extend_from_slice(&signature);
+                encrypt_client_auth(&key, &prefix, &payload)?
+            }
+        };
+        hello.auth_ct = &auth_ct;
+        let mut body = Vec::new();
+        hello.encode(&mut body)?;
+        self.ch_body = body.clone();
+        self.queue_plaintext(RecordType::CLIENT_HELLO, &body)
+    }
+
+    fn queue_server_hello(
+        &mut self,
+        status: ErrorCode,
+        server_eph: [u8; 32],
+        params: &[u8],
+    ) -> Result<Vec<u8>, SessionError> {
+        let server = self.server.clone().ok_or(SessionError::WrongRole)?;
+        let mut hello = ServerHello {
+            version: server.version,
+            cipher_suite: server.cipher_suite,
+            server_nonce: server.server_nonce,
+            server_eph,
+            status,
+            params,
+            server_sig: [0; 64],
+        };
+        let sh_prefix = hello.prefix()?;
+        hello.server_sig = ed25519_sign(
+            &server.identity_private,
+            &server_hello_signed_data(&self.ch_body, &sh_prefix),
+        );
+        let mut body = Vec::new();
+        hello.encode(&mut body)?;
+        self.queue_plaintext(RecordType::SERVER_HELLO, &body)?;
+        Ok(body)
+    }
+}

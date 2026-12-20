@@ -1,0 +1,175 @@
+use crate::error::ErrorCode;
+use crate::frame::{Direction, Frame, Urgency};
+use crate::mux::{MuxError, StreamId};
+use crate::service::ServiceId;
+use crate::varint;
+
+use super::{Session, SessionError, SessionState};
+
+impl Session {
+    pub fn open_bidi(&mut self) -> Result<StreamId, SessionError> {
+        self.mux_mut()?.open_bidi().map_err(SessionError::Mux)
+    }
+
+    pub fn open_uni(&mut self) -> Result<StreamId, SessionError> {
+        self.mux_mut()?.open_uni().map_err(SessionError::Mux)
+    }
+
+    pub fn open_service(&mut self, service: ServiceId) -> Result<StreamId, SessionError> {
+        let stream = self.open_bidi()?;
+        let mut body = Vec::new();
+        varint::encode_into(service.to_u64(), &mut body)?;
+        self.send_data(stream, &body, false)?;
+        Ok(stream)
+    }
+
+    pub fn send_data(
+        &mut self,
+        stream_id: StreamId,
+        mut payload: &[u8],
+        fin: bool,
+    ) -> Result<(), SessionError> {
+        if payload.is_empty() {
+            if fin {
+                self.mux_mut()?.send_data(stream_id, &[], true)?;
+                self.queue_frame(Frame::Data {
+                    stream_id: stream_id.value(),
+                    fin: true,
+                    payload: &[],
+                })?;
+            }
+            return Ok(());
+        }
+        while !payload.is_empty() {
+            let capacity = self.mux_mut()?.send_capacity(stream_id)?;
+            if capacity == 0 {
+                return Err(SessionError::Mux(MuxError::FlowControl {
+                    stream_id: Some(stream_id),
+                }));
+            }
+            let take = payload.len().min(capacity as usize);
+            let chunk = &payload[..take];
+            let last = take == payload.len();
+            self.mux_mut()?.send_data(stream_id, chunk, fin && last)?;
+            self.queue_frame(Frame::Data {
+                stream_id: stream_id.value(),
+                fin: fin && last,
+                payload: chunk,
+            })?;
+            payload = &payload[take..];
+        }
+        Ok(())
+    }
+
+    pub fn reset_stream(
+        &mut self,
+        stream_id: StreamId,
+        code: ErrorCode,
+    ) -> Result<(), SessionError> {
+        let final_size = self.mux_mut()?.reset_stream(stream_id)?;
+        self.queue_frame(Frame::ResetStream {
+            stream_id: stream_id.value(),
+            code,
+            final_size,
+        })
+    }
+
+    pub fn stop_sending(
+        &mut self,
+        stream_id: StreamId,
+        code: ErrorCode,
+    ) -> Result<(), SessionError> {
+        self.queue_frame(Frame::StopSending {
+            stream_id: stream_id.value(),
+            code,
+        })
+    }
+
+    pub fn ping(&mut self, nonce: u64) -> Result<(), SessionError> {
+        self.queue_frame(Frame::Ping { nonce, ack: false })
+    }
+
+    pub fn pong(&mut self, nonce: u64) -> Result<(), SessionError> {
+        self.queue_frame(Frame::Ping { nonce, ack: true })
+    }
+
+    pub fn grant_data(&mut self, increment: u64) -> Result<(), SessionError> {
+        self.mux_mut()?.grant_data(increment)?;
+        self.queue_frame(Frame::MaxData { increment })
+    }
+
+    pub fn grant_stream_data(
+        &mut self,
+        stream_id: StreamId,
+        increment: u64,
+    ) -> Result<(), SessionError> {
+        self.mux_mut()?.grant_stream_data(stream_id, increment)?;
+        self.queue_frame(Frame::MaxStreamData {
+            stream_id: stream_id.value(),
+            increment,
+        })
+    }
+
+    pub fn grant_streams(
+        &mut self,
+        direction: Direction,
+        increment: u64,
+    ) -> Result<(), SessionError> {
+        self.mux_mut()?.grant_streams(direction, increment)?;
+        self.queue_frame(Frame::MaxStreams {
+            direction,
+            increment,
+        })
+    }
+
+    pub fn set_priority(
+        &mut self,
+        stream_id: StreamId,
+        urgency: Urgency,
+        incremental: bool,
+    ) -> Result<(), SessionError> {
+        self.mux_mut()?
+            .set_priority(stream_id, urgency, incremental)?;
+        self.queue_frame(Frame::StreamPriority {
+            stream_id: stream_id.value(),
+            urgency,
+            incremental,
+        })
+    }
+
+    pub fn key_update(&mut self) -> Result<u32, SessionError> {
+        self.flush_frames()?;
+        let cipher = self
+            .send_cipher
+            .as_mut()
+            .ok_or(SessionError::WrongState { state: self.state })?;
+        let mut record = Vec::new();
+        let generation = cipher.encrypt_key_update(&mut record)?;
+        self.outbound.push_back(record);
+        Ok(generation)
+    }
+
+    pub fn goaway(
+        &mut self,
+        last_stream_id: u64,
+        code: ErrorCode,
+        reason: &[u8],
+    ) -> Result<(), SessionError> {
+        self.queue_frame(Frame::GoAway {
+            last_stream_id,
+            code,
+            reason,
+        })?;
+        self.state = SessionState::Draining;
+        Ok(())
+    }
+
+    pub fn close(&mut self, code: ErrorCode, reason: &[u8]) -> Result<(), SessionError> {
+        if self.state == SessionState::Closed {
+            return Ok(());
+        }
+        self.queue_frame(Frame::ConnectionClose { code, reason })?;
+        self.state = SessionState::Closing;
+        Ok(())
+    }
+}

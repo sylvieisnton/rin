@@ -213,9 +213,7 @@ fn split_target_port(input: &str) -> Result<(&str, PortRange), SocketRuleError> 
         if rest.is_empty() {
             return Ok((target, PortRange::ANY));
         }
-        let port = rest
-            .strip_prefix(':')
-            .ok_or(SocketRuleError::InvalidPort)?;
+        let port = rest.strip_prefix(':').ok_or(SocketRuleError::InvalidPort)?;
         return Ok((target, PortRange::parse(port)?));
     }
 

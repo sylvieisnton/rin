@@ -205,19 +205,36 @@ impl<'a> Token<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenError {
-    TooLarge { size: usize },
+    TooLarge {
+        size: usize,
+    },
     Malformed,
     InvalidBase64,
-    PayloadTooLarge { size: usize },
+    PayloadTooLarge {
+        size: usize,
+    },
     InvalidJson,
     DuplicateKey,
     InvalidHeader,
     InvalidPayload,
-    InvalidClaim { claim: &'static str },
-    UnsupportedVersion { version: u64 },
-    InvalidSignatureLength { len: usize },
-    Expired { now: u64, expiry: u64 },
-    NotYetValid { claim: &'static str, now: u64, not_before: u64 },
+    InvalidClaim {
+        claim: &'static str,
+    },
+    UnsupportedVersion {
+        version: u64,
+    },
+    InvalidSignatureLength {
+        len: usize,
+    },
+    Expired {
+        now: u64,
+        expiry: u64,
+    },
+    NotYetValid {
+        claim: &'static str,
+        now: u64,
+        not_before: u64,
+    },
     AudienceMismatch,
     MissingConfirmation,
     InvalidConfirmation,
