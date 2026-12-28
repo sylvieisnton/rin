@@ -15,10 +15,12 @@ mod error;
 mod event;
 mod handshake;
 mod streams;
+mod transport;
 
 pub use self::config::{ClientAuth, ClientConfig, RetrySettings, ServerConfig};
 pub use self::error::SessionError;
 pub use self::event::SessionEvent;
+pub use self::transport::TransportError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {

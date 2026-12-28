@@ -3,6 +3,7 @@
 #[cfg(feature = "crypto")]
 pub mod auth;
 pub mod camouflage;
+pub mod carrier;
 pub mod codec;
 #[cfg(feature = "crypto")]
 pub mod crypto;
@@ -30,6 +31,13 @@ pub use camouflage::{
     CoverTraffic, DEFAULT_BUCKETS, DEFAULT_SHAPE_MODEL, PaddingMode, ProfileId, ProfileInfo,
     RecordSizer, SelectedProfile, ShapeModel, Shaper, ShapingConfig, ShapingError, SizeBucket,
     TimingMode, TimingModel, TrafficDirection, pad_to, profile_info, select_profile,
+};
+pub use carrier::{
+    Carrier, CarrierClass, CarrierError, DEFAULT_SUBPROTOCOL, MAX_RECORD_HEADER_SIZE,
+    PROTECTED_RECORD_OVERHEAD, RecordLimits, RecordReassembler, SubprotocolPolicy,
+    WEBSOCKET_CLOSE_NORMAL, WEBSOCKET_CLOSE_PROTOCOL_ERROR, WebSocketError, WebSocketMessageKind,
+    validate_datagram, validate_message, verify_extensions, verify_message_kind,
+    websocket_close_code,
 };
 pub use codec::{IterPair, Pair, ReadError, Reader, pairs};
 #[cfg(feature = "crypto")]
@@ -62,7 +70,7 @@ pub use service::{
 #[cfg(feature = "crypto")]
 pub use session::{
     ClientAuth, ClientConfig, RetrySettings, ServerConfig, Session, SessionError, SessionEvent,
-    SessionState,
+    SessionState, TransportError,
 };
 pub use socket::{
     PortRange, Protocol, SocketRule, SocketRuleError, SocketRules, SocketTarget, Target,

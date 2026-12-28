@@ -12,6 +12,7 @@ impl RecordType {
     pub const KEY_UPDATE: Self = Self(0x05);
     pub const RETRY: Self = Self(0x06);
     pub const HANDSHAKE_CLOSE: Self = Self(0x07);
+    pub const DATAGRAM: Self = Self(0x81);
 
     pub const fn from_u8(value: u8) -> Self {
         Self(value)

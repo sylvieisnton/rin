@@ -1,11 +1,12 @@
+use crate::carrier::PROTECTED_RECORD_OVERHEAD;
 use crate::codec::{ReadError, Reader};
 use crate::crypto::{CryptoError, aead_encrypt, aead_open, derive_direction_keys, flow_keys};
 use crate::error::ErrorCode;
 use crate::record::{Record, RecordType};
 use crate::varint::{self, EncodeError};
 
-pub const DATAGRAM_RECORD_TYPE: u8 = 0x81;
-pub const AEAD_TAG_SIZE: usize = 16;
+pub const DATAGRAM_RECORD_TYPE: u8 = RecordType::DATAGRAM.to_u8();
+pub const AEAD_TAG_SIZE: usize = PROTECTED_RECORD_OVERHEAD;
 
 #[derive(Clone)]
 pub struct RecordCipher {

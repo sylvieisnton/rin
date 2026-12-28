@@ -7,7 +7,7 @@
 - Messages
     - Binary messages only. Each binary message holds one Rin record, and text messages are invalid. The record header's `length` MUST equal the message length minus the header bytes. Maximum message size is enforced before allocation.
 - Origin and compression
-    - The server MUST check the `Origin` header against an allowlist for browser clients. Non-browser clients MAY omit `Origin` subject to policy. `permessage-deflate` and all other compression extensions MUST NOT be negotiated, since compressing before encryption can leak secrets.
+    - The server MUST check the `Origin` header against an allowlist for browser clients. Non-browser clients MAY omit `Origin` subject to policy. `permessage-deflate` and all other compression extensions MUST NOT be negotiated, since compressing before encryption can leak secrets. Version 1 uses no WebSocket extension, so an endpoint MUST fail a handshake that negotiates one.
 - Control frames
     - WebSocket ping, pong, and close are independent of Rin `PING`. After a Rin `CONNECTION_CLOSE`, the endpoint closes with code 1000, and MAY use 1002 on a framing error. Rin error semantics live inside records, not in the WebSocket close code.
 

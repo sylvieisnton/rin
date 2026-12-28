@@ -226,7 +226,7 @@ length:varint
 body:length
 ```
 
-For protected records, `length` is the ciphertext length including the 16-byte tag. The associated data is the exact received header bytes:
+For protected records, `length` is the ciphertext length including the 16-byte tag. The receiver's `MAX_RECORD_SIZE` (section 8.1) bounds the plaintext, so a protected body is at most `MAX_RECORD_SIZE` + 16 bytes. A plaintext handshake record body is at most 16384 bytes. The associated data is the exact received header bytes:
 
 ```text
 aad = type || length_varint_bytes
