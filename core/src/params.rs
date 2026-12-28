@@ -570,11 +570,15 @@ fn parse_profiles(value: &[u8]) -> Result<Vec<Profile>, ParamsError> {
     }
     let mut profiles = Vec::with_capacity(count);
     for _ in 0..count {
-        profiles.push(Profile {
+        let offered_profile = Profile {
             id: reader.read_u8()?,
             padding: reader.read_u8()?,
             timing: reader.read_u8()?,
-        });
+        };
+        if offered_profile.padding > 4 || offered_profile.timing > 4 {
+            return Err(ParamsError::MalformedValue { ty: TYPE_PROFILE });
+        }
+        profiles.push(offered_profile);
     }
     Ok(profiles)
 }

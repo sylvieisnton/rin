@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::camouflage::{Shaper, ShapingConfig, TrafficDirection, pad_to, shape_seed};
 use crate::crypto::TrafficSecrets;
 use crate::frame::Frame;
 use crate::mux::{Mux, MuxLimits, Role};
@@ -47,6 +48,9 @@ pub struct Session {
     outbound: VecDeque<Vec<u8>>,
     pending_frames: VecDeque<Vec<u8>>,
     send_max_record_size: usize,
+    shaper: Option<Shaper>,
+    recv_shaper: Option<Shaper>,
+    close_queued: bool,
     idle_timeout: Duration,
     last_activity: Instant,
 }
@@ -71,6 +75,9 @@ impl Session {
             outbound: VecDeque::new(),
             pending_frames: VecDeque::new(),
             send_max_record_size: 16_384,
+            shaper: None,
+            recv_shaper: None,
+            close_queued: false,
             idle_timeout,
             last_activity: Instant::now(),
         };
@@ -97,6 +104,9 @@ impl Session {
             outbound: VecDeque::new(),
             pending_frames: VecDeque::new(),
             send_max_record_size: 16_384,
+            shaper: None,
+            recv_shaper: None,
+            close_queued: false,
             idle_timeout,
             last_activity: Instant::now(),
         }
@@ -129,10 +139,86 @@ impl Session {
         now >= self.idle_deadline()
     }
 
+    pub fn enable_shaping(
+        &mut self,
+        mut shaping_config: ShapingConfig,
+    ) -> Result<(), SessionError> {
+        let traffic_secrets = self
+            .traffic
+            .ok_or(SessionError::WrongState { state: self.state })?;
+        let (send_secret, send_direction, recv_secret, recv_direction) = match self.role {
+            Role::Client => (
+                &traffic_secrets.c2s,
+                TrafficDirection::ClientToServer,
+                &traffic_secrets.s2c,
+                TrafficDirection::ServerToClient,
+            ),
+            Role::Server => (
+                &traffic_secrets.s2c,
+                TrafficDirection::ServerToClient,
+                &traffic_secrets.c2s,
+                TrafficDirection::ClientToServer,
+            ),
+        };
+        let send_seed = shape_seed(send_secret, 0, send_direction)?;
+        let recv_seed = shape_seed(recv_secret, 0, recv_direction)?;
+        shaping_config.max_record_size = shaping_config
+            .max_record_size
+            .min(u32::try_from(self.send_max_record_size).unwrap_or(u32::MAX));
+        self.shaper = Some(Shaper::new(shaping_config.clone(), send_seed)?);
+        self.recv_shaper = Some(Shaper::new(shaping_config, recv_seed)?);
+        Ok(())
+    }
+
+    pub fn next_send_delay(&mut self) -> Option<Duration> {
+        let send_shaper = self.shaper.as_mut()?;
+        if self.close_queued
+            || !matches!(
+                self.state,
+                SessionState::Established | SessionState::Draining
+            )
+        {
+            return Some(Duration::ZERO);
+        }
+        Some(send_shaper.next_delay())
+    }
+
+    pub fn cover_traffic(&mut self, now_ms: u64, idle: bool) -> Result<bool, SessionError> {
+        if !matches!(
+            self.state,
+            SessionState::Established | SessionState::Draining
+        ) {
+            return Ok(false);
+        }
+        let Some(shaper) = self.shaper.as_mut() else {
+            return Ok(false);
+        };
+        if !shaper.cover_due(now_ms, idle) {
+            return Ok(false);
+        }
+        let target = shaper.target_size(0)?.max(4);
+        let mut plaintext = Vec::new();
+        pad_to(&mut plaintext, target)?;
+        let mut record = Vec::new();
+        self.send_cipher
+            .as_mut()
+            .ok_or(SessionError::WrongState { state: self.state })?
+            .encrypt(RecordType::APPLICATION, &plaintext, &mut record)?;
+        if !shaper.charge_cover(now_ms, record.len()) {
+            return Ok(false);
+        }
+        self.outbound.push_back(record);
+        self.touch();
+        Ok(true)
+    }
+
     pub fn poll_transmit(&mut self) -> Result<Option<Vec<u8>>, SessionError> {
         self.flush_frames()?;
         if let Some(record) = self.outbound.pop_front() {
             self.touch();
+            if let Some(send_shaper) = self.shaper.as_mut() {
+                send_shaper.note_sent();
+            }
             return Ok(Some(record));
         }
         if self.state == SessionState::Closing {
@@ -177,6 +263,9 @@ impl Session {
     }
 
     fn queue_frame(&mut self, frame: Frame<'_>) -> Result<(), SessionError> {
+        if matches!(frame, Frame::ConnectionClose { .. }) {
+            self.close_queued = true;
+        }
         let mut encoded = Vec::new();
         frame.encode(&mut encoded)?;
         self.pending_frames.push_back(encoded);
@@ -209,6 +298,9 @@ impl Session {
             }
             if plaintext.is_empty() {
                 break;
+            }
+            if let Some(shaper) = self.shaper.as_mut() {
+                shaper.pad(&mut plaintext)?;
             }
             let mut record = Vec::new();
             cipher.encrypt(RecordType::APPLICATION, &plaintext, &mut record)?;

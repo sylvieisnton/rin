@@ -285,6 +285,9 @@ impl Session {
             .open(record)?;
         match opened {
             OpenedRecord::Payload { ty, plaintext } if ty.is_application() => {
+                if let Some(recv_shaper) = self.recv_shaper.as_mut() {
+                    recv_shaper.observe_received(plaintext.len());
+                }
                 for frame in frames(&plaintext) {
                     let frame = frame?;
                     let event = self

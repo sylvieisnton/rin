@@ -2,6 +2,7 @@
 
 #[cfg(feature = "crypto")]
 pub mod auth;
+pub mod camouflage;
 pub mod codec;
 #[cfg(feature = "crypto")]
 pub mod crypto;
@@ -23,6 +24,13 @@ pub mod varint;
 
 #[cfg(feature = "crypto")]
 pub use auth::{RetryPolicy, ServerAuthConfig, ServerAuthError, VerifiedClient};
+#[cfg(feature = "crypto")]
+pub use camouflage::shape_seed;
+pub use camouflage::{
+    CoverTraffic, DEFAULT_BUCKETS, DEFAULT_SHAPE_MODEL, PaddingMode, ProfileId, ProfileInfo,
+    RecordSizer, SelectedProfile, ShapeModel, Shaper, ShapingConfig, ShapingError, SizeBucket,
+    TimingMode, TimingModel, TrafficDirection, pad_to, profile_info, select_profile,
+};
 pub use codec::{IterPair, Pair, ReadError, Reader, pairs};
 #[cfg(feature = "crypto")]
 pub use crypto::retry::{

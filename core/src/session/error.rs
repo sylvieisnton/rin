@@ -1,4 +1,5 @@
 use crate::auth::ServerAuthError;
+use crate::camouflage::ShapingError;
 use crate::crypto::CryptoError;
 use crate::crypto::retry::RetryCookieError;
 use crate::frame::FrameError;
@@ -33,6 +34,7 @@ pub enum SessionError {
     Encode(EncodeError),
     Frame(FrameError),
     RetryCookie(RetryCookieError),
+    Shaping(ShapingError),
 }
 
 impl From<RecordError> for SessionError {
@@ -92,5 +94,11 @@ impl From<FrameError> for SessionError {
 impl From<RetryCookieError> for SessionError {
     fn from(error: RetryCookieError) -> Self {
         Self::RetryCookie(error)
+    }
+}
+
+impl From<ShapingError> for SessionError {
+    fn from(error: ShapingError) -> Self {
+        Self::Shaping(error)
     }
 }
