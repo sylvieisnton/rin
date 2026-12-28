@@ -1,6 +1,9 @@
 use crate::codec::{ReadError, Reader, pairs};
 use crate::error::ErrorCode;
+use crate::ip::{ConfigError, IpConfig, MAX_GROUPS};
 use crate::varint::{self, EncodeError};
+
+pub use crate::ip::IpGroup;
 
 pub const MAX_REQUEST_SIZE: usize = 16_384;
 pub const MAX_EARLY_DATA_SIZE: usize = 16_384;
@@ -373,62 +376,6 @@ impl GroupFilter {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IpGroup<'a> {
-    pub family: IpFamily,
-    pub group: &'a [u8],
-    pub filter: GroupFilter,
-    pub sources: Vec<&'a [u8]>,
-}
-
-impl<'a> IpGroup<'a> {
-    pub fn parse(value: &'a [u8]) -> Result<Self, ServiceError> {
-        let mut reader = Reader::new(value);
-        let family = reader.read_u8()?;
-        let family = IpFamily::from_u8(family).ok_or(ServiceError::InvalidGroup)?;
-        let address_len = family.address_len();
-        let group = reader
-            .read_exact(address_len)
-            .map_err(|_| ServiceError::InvalidGroup)?;
-        let filter = reader.read_u8()?;
-        let filter = GroupFilter::from_u8(filter).ok_or(ServiceError::InvalidGroup)?;
-        let count = reader.read_varint()?;
-        let count = usize::try_from(count).map_err(|_| ServiceError::InvalidGroup)?;
-        if count > reader.remaining() / address_len {
-            return Err(ServiceError::InvalidGroup);
-        }
-        let mut sources = Vec::with_capacity(count);
-        for _ in 0..count {
-            sources.push(
-                reader
-                    .read_exact(address_len)
-                    .map_err(|_| ServiceError::InvalidGroup)?,
-            );
-        }
-        expect_end(&reader).map_err(|_| ServiceError::InvalidGroup)?;
-        Ok(Self {
-            family,
-            group,
-            filter,
-            sources,
-        })
-    }
-
-    pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
-        let address_len = self.family.address_len();
-        debug_assert_eq!(self.group.len(), address_len);
-        out.push(self.family.to_u8());
-        out.extend_from_slice(self.group);
-        out.push(self.filter.to_u8());
-        varint::encode_into(self.sources.len() as u64, out)?;
-        for source in &self.sources {
-            debug_assert_eq!(source.len(), address_len);
-            out.extend_from_slice(source);
-        }
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct IpRequest<'a> {
     pub lease: Option<&'a str>,
@@ -439,6 +386,9 @@ pub struct IpRequest<'a> {
 
 impl<'a> IpRequest<'a> {
     pub fn parse(input: &'a [u8]) -> Result<Self, ServiceError> {
+        if input.len() > MAX_REQUEST_SIZE {
+            return Err(ServiceError::RequestTooLarge { size: input.len() });
+        }
         let mut request = Self::default();
         for pair in pairs(input) {
             let pair = pair.map_err(ServiceError::MalformedTlv)?;
@@ -472,7 +422,22 @@ impl<'a> IpRequest<'a> {
                             .ok_or(ServiceError::InvalidDelivery { value })?,
                     );
                 }
-                IP_PARAM_GROUP => request.groups.push(IpGroup::parse(value)?),
+                IP_PARAM_GROUP => {
+                    if request.groups.len() == MAX_GROUPS {
+                        return Err(ServiceError::TooManyIpGroups);
+                    }
+                    request
+                        .groups
+                        .push(IpGroup::parse(value).map_err(|error| match error {
+                            ServiceError::Truncated => {
+                                ServiceError::MalformedTlv(ReadError::Truncated)
+                            }
+                            ServiceError::NonCanonicalVarint => {
+                                ServiceError::MalformedTlv(ReadError::NonCanonicalVarint)
+                            }
+                            error => error,
+                        })?);
+                }
                 _ => {}
             }
         }
@@ -480,6 +445,9 @@ impl<'a> IpRequest<'a> {
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.groups.len() > MAX_GROUPS {
+            return Err(EncodeError::ValueTooLarge);
+        }
         if let Some(lease) = self.lease {
             put_tlv(out, IP_PARAM_LEASE, lease.as_bytes())?;
         }
@@ -506,16 +474,25 @@ pub struct IpResponse<'a> {
 
 impl<'a> IpResponse<'a> {
     pub fn parse(input: &'a [u8]) -> Result<Self, ServiceError> {
+        let (response, rest) = Self::parse_prefix(input)?;
+        expect_end(&Reader::new(rest))?;
+        Ok(response)
+    }
+
+    pub fn parse_prefix(input: &'a [u8]) -> Result<(Self, &'a [u8]), ServiceError> {
         let mut reader = Reader::new(input);
         let flow_id = reader.read_varint()?;
-        Ok(Self {
-            flow_id,
-            config: reader.rest(),
-        })
+        let config = reader.read_bytes()?;
+        Ok((Self { flow_id, config }, reader.rest()))
+    }
+
+    pub fn parse_config(&self) -> Result<IpConfig<'a>, ConfigError> {
+        IpConfig::parse(self.config)
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         varint::encode_into(self.flow_id, out)?;
+        varint::encode_into(self.config.len() as u64, out)?;
         out.extend_from_slice(self.config);
         Ok(())
     }
@@ -704,6 +681,7 @@ pub enum ServiceError {
     },
     MalformedTlv(ReadError),
     InvalidGroup,
+    TooManyIpGroups,
     InvalidLeaseUtf8,
     InvalidStatus {
         status: u8,
@@ -731,6 +709,7 @@ impl ServiceError {
             | Self::DuplicateIpParam { .. }
             | Self::MalformedTlv(_)
             | Self::InvalidGroup
+            | Self::TooManyIpGroups
             | Self::InvalidLeaseUtf8 => Some(ErrorCode::INVALID_REQUEST),
             Self::InvalidStatus { .. }
             | Self::NonzeroCodeOnOk { .. }

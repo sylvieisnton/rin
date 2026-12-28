@@ -100,6 +100,8 @@ The IP service is specified in section 10. Its request is a TLV sequence:
 | 0x03 | DELIVERY | u8: 0 auto, 1 reliable, 2 datagram-only |
 | 0x04 | GROUP | requested group with OPTIONAL source filter |
 
+`GROUP` is repeatable, with at most 256 entries (sections 10.3 and 10.7).
+
 OK response:
 
 ```text

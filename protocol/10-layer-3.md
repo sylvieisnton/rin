@@ -48,6 +48,8 @@ The OK response's `config` is a TLV sequence:
 | 0x0d | LINK_LOCAL | `family:u8 \| addr` |
 | 0x0e | PREFIX | `family:u8 \| prefix_len:u8 \| flags:u8 \| prefix` |
 
+`REQUIRE`, `MTU`, `DELIVERY`, `MAX_DATAGRAM_SIZE`, `LEASE_EXPIRY`, and `SERVER_NAME` are singletons. The remaining types are repeatable. A type named in `REQUIRE` MUST be understood and present in the same sequence. `DELIVERY`, when present, is the selected mode (1 or 2), not `AUTO`. A configuration sequence carries at most 256 `GROUP` values, 256 `ROUTE` values, and 8 `ADDRESS` values per address family (section 2.4).
+
 `family` is 1 for IPv4 (4-byte address) and 2 for IPv6 (16-byte address). Address flags are 0x01 preferred, 0x02 deprecated, and 0x04 temporary. Prefix flags are 0x01 on-link, 0x02 autonomous, and 0x04 no-default.
 
 `ROUTE` value:
@@ -70,6 +72,8 @@ filter:u8         0 = any source, 1 = include, 2 = exclude
 source_count:varint
 sources:4 or 16 bytes each
 ```
+
+The `group` address MUST be multicast for its family.
 
 Configuration is informational for the client stack and authoritative for relay policy. A `ROUTE` TLV never grants access beyond the lease's allowed remote prefixes. Assigned addresses are exact, and a prefix does not authorize extra source addresses.
 
@@ -101,11 +105,11 @@ Control types:
 | 0x05 | DIAGNOSTIC | `code:varint \| detail:bytes` |
 | 0x06 | GROUP_STATUS | `family:u8 \| group \| status:u8 \| code:varint` |
 
-Control messages are at most 1024 bytes. Status values are 0 joined, 1 left, 2 denied, and 3 error. In datagram mode, the reliable stream stays open only for control messages and lifetime management.
+The 1024-byte control limit includes the `0x00` marker, the type byte, and the body, but not the capsule length varint. Status values are 0 joined, 1 left, 2 denied, and 3 error. `CONFIG_UPDATE` MAY carry a partial configuration, but MUST NOT change the selected delivery mode. In datagram mode, the reliable stream stays open only for control messages and lifetime management; an IP packet capsule is a stream error.
 
 Any other first byte with high nibble 4 or 6 is an IP packet. Other values are malformed. Malformed packets are dropped and MAY trigger a rate-limited `DIAGNOSTIC`, and repeated violations MAY reset the flow with `IP_MALFORMED_PACKET`. A malformed control message is a stream error.
 
-Payload length MUST match the IP packet length from the IP header. Trailing or missing bytes are malformed.
+Payload length MUST match the IP packet length from the IP header. Trailing or missing bytes in a complete packet capsule are malformed. A non-canonical capsule length, a capsule cut short by `FIN`, or a malformed control message is a stream error (`INVALID_REQUEST`).
 
 ## 10.5 Datagram framing and RIN fragmentation
 

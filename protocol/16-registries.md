@@ -38,7 +38,7 @@ Defined in section 8.1. 0x00-0x09 and 0x0b-0x10 are assigned, 0x0a and 0x11-0x7f
 
 ## 16.6 IP configuration TLV types
 
-Defined in section 10.3. 0x00-0x0e are assigned, 0x0f-0x7f are reserved, and 0x80+ are extension-defined.
+Defined in section 10.3. 0x00 and 0x02-0x0e are assigned, 0x01 and 0x0f-0x7f are reserved, and 0x80+ are extension-defined.
 
 ## 16.7 Feature bits
 

@@ -12,6 +12,7 @@ pub mod discovery;
 pub mod error;
 pub mod frame;
 pub mod handshake;
+pub mod ip;
 pub mod mux;
 pub mod params;
 pub mod record;
@@ -54,6 +55,11 @@ pub use error::ErrorCode;
 pub use frame::{Direction, Frame, FrameError, Urgency, frames};
 pub use handshake::{
     AuthMethod, ClientHello, Handshake, HandshakeClose, HandshakeError, Retry, ServerHello,
+};
+pub use ip::{
+    Capsule, CapsuleError, CapsuleReader, ConfigError, Control, ControlError, GroupMemberships,
+    GroupStatus, IpConfig, IpConfigEntry, IpDelivery, IpFlow, IpPrefix, MAX_CONTROL_SIZE,
+    MAX_GROUPS,
 };
 pub use mux::{
     Mux, MuxError, MuxEvent, MuxLimits, Priority, RecvState, Role, SendState, StreamId, StreamState,
