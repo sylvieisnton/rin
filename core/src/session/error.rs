@@ -19,6 +19,7 @@ pub enum SessionError {
     UnexpectedRecordType(u8),
     NoRetryPending,
     RetryNotConfigured,
+    InvalidRejectCode,
     VersionMismatch,
     CipherSuiteMismatch,
     UnofferedFeatures,

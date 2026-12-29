@@ -17,7 +17,7 @@ impl ErrorCode {
     pub const RESOURCE_LIMIT: Self = Self(0x0d);
     pub const UNSUPPORTED: Self = Self(0x0e);
     pub const INVALID_REQUEST: Self = Self(0x0f);
-    pub const POLICY_DENIED: Self = Self(0x10);
+    pub const POLICY_BLOCKED: Self = Self(0x10);
     pub const AUTHORIZATION_DENIED: Self = Self(0x12);
     pub const DESTINATION_UNREACHABLE: Self = Self(0x13);
     pub const CONNECTION_REFUSED: Self = Self(0x14);

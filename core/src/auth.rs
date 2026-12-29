@@ -40,6 +40,7 @@ impl ServerAuthConfig<'_> {
         if hello.server_key_id != sha256(&self.identity_key) {
             return Err(ServerAuthError::ServerKeyIdMismatch);
         }
+        self.verify_retry(hello)?;
 
         let verified = match hello.auth_method {
             AuthMethod::None => {
@@ -58,7 +59,6 @@ impl ServerAuthConfig<'_> {
             }
         };
 
-        self.verify_retry(hello)?;
         Ok(verified)
     }
 

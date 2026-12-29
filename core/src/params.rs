@@ -14,7 +14,6 @@ pub const TYPE_MAX_DATAGRAM_SIZE: u64 = 0x06;
 pub const TYPE_IDLE_TIMEOUT_MS: u64 = 0x07;
 pub const TYPE_FEATURE_BITS: u64 = 0x08;
 pub const TYPE_SERVER_NAME: u64 = 0x09;
-pub const TYPE_MOTD: u64 = 0x0a;
 pub const TYPE_SERVICE: u64 = 0x0b;
 pub const TYPE_EXTENSION: u64 = 0x0c;
 pub const TYPE_AUTH_METHOD: u64 = 0x0d;
@@ -46,7 +45,6 @@ pub const FEATURE_STREAM_PRIORITY: u64 = 0x0010;
 pub const FEATURE_SESSION_DRAIN: u64 = 0x0020;
 pub const FEATURE_EXTENSION_SERVICES: u64 = 0x0040;
 pub const FEATURE_PADDING: u64 = 0x0080;
-pub const FEATURE_SERVER_MOTD: u64 = 0x0100;
 pub const KNOWN_FEATURES: u64 = FEATURE_IP
     | FEATURE_IP_MULTICAST
     | FEATURE_IP_DATAGRAM
@@ -54,8 +52,7 @@ pub const KNOWN_FEATURES: u64 = FEATURE_IP
     | FEATURE_STREAM_PRIORITY
     | FEATURE_SESSION_DRAIN
     | FEATURE_EXTENSION_SERVICES
-    | FEATURE_PADDING
-    | FEATURE_SERVER_MOTD;
+    | FEATURE_PADDING;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Service<'a> {
@@ -146,7 +143,6 @@ pub enum Param<'a> {
     IdleTimeoutMs(u32),
     FeatureBits(u64),
     ServerName(&'a str),
-    Motd(&'a str),
     Service(Service<'a>),
     Extension(Extension<'a>),
     AuthMethod(AuthMethodParam),
@@ -169,7 +165,6 @@ impl<'a> Param<'a> {
             Self::IdleTimeoutMs(_) => TYPE_IDLE_TIMEOUT_MS,
             Self::FeatureBits(_) => TYPE_FEATURE_BITS,
             Self::ServerName(_) => TYPE_SERVER_NAME,
-            Self::Motd(_) => TYPE_MOTD,
             Self::Service(_) => TYPE_SERVICE,
             Self::Extension(_) => TYPE_EXTENSION,
             Self::AuthMethod(_) => TYPE_AUTH_METHOD,
@@ -198,7 +193,7 @@ impl<'a> Param<'a> {
             | Self::InitMaxStr1(value)
             | Self::FeatureBits(value)
             | Self::ServerTime(value) => out.extend_from_slice(&value.to_be_bytes()),
-            Self::ServerName(name) | Self::Motd(name) => out.extend_from_slice(name.as_bytes()),
+            Self::ServerName(name) => out.extend_from_slice(name.as_bytes()),
             Self::Service(service) => service.encode(out)?,
             Self::Extension(extension) => extension.encode(out)?,
             Self::AuthMethod(method) => {
@@ -354,8 +349,8 @@ impl<'a> SessionParams<'a> {
     }
 
     pub fn server_name(&self) -> Option<&'a str> {
-        match self.get(TYPE_MOTD) {
-            Some(Param::Motd(motd)) => Some(motd),
+        match self.get(TYPE_SERVER_NAME) {
+            Some(Param::ServerName(name)) => Some(name),
             _ => None,
         }
     }
@@ -554,7 +549,6 @@ fn parse_param<'a>(ty: u64, value: &'a [u8]) -> Result<Param<'a>, ParamsError> {
         }
         TYPE_FEATURE_BITS => Ok(Param::FeatureBits(read_u64(ty, value)?)),
         TYPE_SERVER_NAME => Ok(Param::ServerName(read_str(ty, value)?)),
-        TYPE_MOTD => Ok(Param::Motd(read_str(ty, value)?)),
         TYPE_SERVICE => Ok(Param::Service(Service::parse(value)?)),
         TYPE_EXTENSION => Ok(Param::Extension(Extension::parse(value)?)),
         TYPE_AUTH_METHOD => {

@@ -3,7 +3,7 @@ use std::net::IpAddr;
 use crate::codec::{ReadError, Reader};
 use crate::error::ErrorCode;
 use crate::service::ServiceError;
-use crate::varint::{self, DecodeError, EncodeError};
+use crate::varint::{self, DecodeError, EncodeError, MAX_VARINT_SIZE};
 
 use super::config::{put_tagged_address, read_tagged_address};
 use super::{AddressError, ConfigError, IpConfig, IpDelivery, IpGroup, read_u16, valid_mtu};
@@ -11,7 +11,6 @@ use super::{AddressError, ConfigError, IpConfig, IpDelivery, IpGroup, read_u16, 
 pub const MAX_CONTROL_SIZE: usize = 1024;
 const IPV4_MIN_HEADER_SIZE: usize = 20;
 const IPV6_HEADER_SIZE: usize = 40;
-const MAX_VARINT_SIZE: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupStatus {

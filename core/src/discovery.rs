@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::crypto::json::{self, JsonError};
-use crate::crypto::{CryptoError, ed25519_verify};
+use crate::crypto::{CryptoError, ed25519_public, ed25519_sign, ed25519_verify};
 
 pub const DISCOVERY_MEDIA_TYPE: &str = "application/rin-discovery+json";
 pub const DISCOVERY_PROTOCOL: &str = "rin/1";
@@ -47,6 +47,15 @@ impl Discovery {
         let raw: RawDiscovery =
             serde_json::from_value(value).map_err(|_| DiscoveryError::InvalidDocument)?;
         raw.validate()
+    }
+
+    pub fn sign(&self, identity_private: &[u8; 32]) -> Result<(Vec<u8>, String), DiscoveryError> {
+        let body = serde_json::to_vec(&RawDiscovery::from(self))
+            .map_err(|_| DiscoveryError::InvalidDocument)?;
+        let signature = ed25519_sign(identity_private, &body);
+        let header = format!("ed25519={}", URL_SAFE_NO_PAD.encode(signature));
+        Self::verify(&body, &header, &ed25519_public(identity_private))?;
+        Ok((body, header))
     }
 
     pub fn verify(
@@ -147,10 +156,10 @@ impl DiscoveryCache {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct RawDiscovery {
     protocol: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     audience: String,
     identity_key: String,
@@ -160,18 +169,43 @@ struct RawDiscovery {
     features: Vec<String>,
     #[serde(default)]
     cipher_suites: Vec<u16>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     max_token_size: Option<u64>,
     #[serde(default)]
     profiles: Vec<RawProfile>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct RawProfile {
     id: u8,
     path: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     subprotocol: Option<String>,
+}
+
+impl From<&Discovery> for RawDiscovery {
+    fn from(document: &Discovery) -> Self {
+        Self {
+            protocol: document.protocol.clone(),
+            name: document.name.clone(),
+            audience: document.audience.clone(),
+            identity_key: URL_SAFE_NO_PAD.encode(document.identity_key),
+            token_key: URL_SAFE_NO_PAD.encode(document.token_key),
+            endpoints: document.endpoints.clone(),
+            features: document.features.clone(),
+            cipher_suites: document.cipher_suites.clone(),
+            max_token_size: document.max_token_size,
+            profiles: document
+                .profiles
+                .iter()
+                .map(|profile| RawProfile {
+                    id: profile.id,
+                    path: profile.path.clone(),
+                    subprotocol: profile.subprotocol.clone(),
+                })
+                .collect(),
+        }
+    }
 }
 
 impl RawDiscovery {

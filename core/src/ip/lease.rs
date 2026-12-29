@@ -166,7 +166,7 @@ impl LeaseError {
             Self::Expired | Self::Source => ErrorCode::AUTHORIZATION_DENIED,
             Self::MtuExceeded => ErrorCode::IP_MTU_EXCEEDED,
             Self::Packet(error) => error.code(),
-            Self::Destination => ErrorCode::POLICY_DENIED,
+            Self::Destination => ErrorCode::POLICY_BLOCKED,
             Self::Group => ErrorCode::IP_GROUP_NOT_ALLOWED,
         }
     }

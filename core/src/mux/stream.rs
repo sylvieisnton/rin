@@ -119,7 +119,6 @@ pub struct StreamState {
     pub send: Option<SendState>,
     pub recv: Option<RecvState>,
     pub priority: Priority,
-    pub open: bool,
 }
 
 impl StreamState {

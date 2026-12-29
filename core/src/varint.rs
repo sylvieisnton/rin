@@ -1,4 +1,5 @@
 pub const MAX: u64 = (1 << 62) - 1;
+pub(crate) const MAX_VARINT_SIZE: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeError {

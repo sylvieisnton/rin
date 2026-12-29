@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::auth::VerifiedClient;
 use crate::camouflage::{
     PaddingMode, ProfileId, ProfilePolicy, Shaper, ShapingConfig, ShapingError, TimingMode,
     TrafficDirection, pad_to, shape_seed,
@@ -32,6 +33,7 @@ pub use self::transport::TransportError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {
     WaitClientHello,
+    WaitAccept,
     WaitServerHello,
     WaitFinished,
     Established,
@@ -50,6 +52,9 @@ pub struct Session {
     ch_body: Vec<u8>,
     sh_body: Vec<u8>,
     transcript: [u8; 32],
+    peer_params: Vec<u8>,
+    client_eph: [u8; 32],
+    verified_client: Option<VerifiedClient>,
     traffic: Option<TrafficSecrets>,
     send_cipher: Option<RecordCipher>,
     recv_cipher: Option<RecordCipher>,
@@ -108,6 +113,9 @@ impl Session {
             ch_body: Vec::new(),
             sh_body: Vec::new(),
             transcript: [0; 32],
+            peer_params: Vec::new(),
+            client_eph: [0; 32],
+            verified_client: None,
             traffic: None,
             send_cipher: None,
             recv_cipher: None,
@@ -162,6 +170,9 @@ impl Session {
             ch_body: Vec::new(),
             sh_body: Vec::new(),
             transcript: [0; 32],
+            peer_params: Vec::new(),
+            client_eph: [0; 32],
+            verified_client: None,
             traffic: None,
             send_cipher: None,
             recv_cipher: None,
@@ -199,6 +210,24 @@ impl Session {
 
     pub const fn is_closed(&self) -> bool {
         matches!(self.state, SessionState::Closed)
+    }
+
+    pub fn peer_params(&self) -> Option<SessionParams<'_>> {
+        if !self.is_established() && self.state != SessionState::WaitAccept {
+            return None;
+        }
+        SessionParams::parse(&self.peer_params).ok()
+    }
+
+    pub fn verified_client(&self) -> Option<&VerifiedClient> {
+        self.verified_client.as_ref()
+    }
+
+    pub fn is_expired(&self, now: u64) -> bool {
+        matches!(
+            &self.verified_client,
+            Some(VerifiedClient::Token { claims, .. }) if now >= claims.expiry
+        )
     }
 
     pub fn idle_deadline(&self) -> Instant {
@@ -327,14 +356,8 @@ impl Session {
         candidate.note_size(target);
         let mut plaintext = Vec::new();
         pad_to(&mut plaintext, target)?;
-        let mut record = Vec::new();
-        self.send_cipher
-            .as_mut()
-            .ok_or(SessionError::WrongState { state: self.state })?
-            .encrypt(RecordType::APPLICATION, &plaintext, &mut record)?;
         *shaper = candidate;
-        self.outbound.push_back(record);
-        self.touch();
+        self.queue_protected(RecordType::APPLICATION, &plaintext)?;
         Ok(true)
     }
 
@@ -397,6 +420,14 @@ impl Session {
     }
 
     fn queue_protected(&mut self, ty: RecordType, plaintext: &[u8]) -> Result<(), SessionError> {
+        if ty == RecordType::APPLICATION
+            && self
+                .send_cipher
+                .as_ref()
+                .is_some_and(RecordCipher::needs_key_update)
+        {
+            self.queue_key_update()?;
+        }
         let cipher = self
             .send_cipher
             .as_mut()

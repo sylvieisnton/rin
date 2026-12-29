@@ -62,7 +62,9 @@ A stream opens on the first `DATA` frame for its ID and closes when both directi
 | Half-Closed (Remote) | yes | no | FIN sent: Closed |
 | Closed | no | no | Terminal |
 
-Sending `DATA` on a closed stream is `STREAM_STATE_ERROR`. Receiving `DATA` after a reset is ignored for accounting, and it MUST NOT exceed the declared final size. `STOP_SENDING` asks the peer to stop sending in that direction, and the peer MUST answer with `RESET_STREAM` for that stream.
+Sending `DATA` on a closed stream is `STREAM_STATE_ERROR`. Receiving `DATA` after a reset is ignored for accounting, and it MUST NOT exceed the declared final size. `STOP_SENDING` asks the peer to stop sending in that direction, and the peer MUST answer with `RESET_STREAM` for that stream, unless both directions of the stream are already closed.
+
+An endpoint MAY discard the state of a stream once both of its directions are closed. Because stream IDs are never reused, it still recognises the ID as closed. `RESET_STREAM`, `STOP_SENDING` and `MAX_STREAM_DATA` frames that arrive for such a stream may have crossed the close in flight and are ignored, provided the frame is valid for the stream's direction. `DATA` for such a stream is `STREAM_STATE_ERROR`.
 
 ## 7.3 Core frames
 

@@ -4,6 +4,8 @@ use crate::mux::{MuxEvent, StreamId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
+    ClientAuthenticated,
+    RetryRequired,
     HandshakeComplete,
     HandshakeFailed {
         code: ErrorCode,

@@ -1,50 +1,68 @@
 use base64::Engine;
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::json::{JsonError, parse_no_duplicates};
-use super::{CryptoError, ed25519_verify, sha256};
+use super::{CryptoError, ed25519_sign, ed25519_verify, sha256};
 
 pub const MAX_TOKEN_SIZE: usize = 4096;
 pub const MAX_TOKEN_PAYLOAD_SIZE: usize = 4096;
 pub const MAX_CLOCK_SKEW: u64 = 30;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TokenHeader {
     alg: String,
     typ: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TokenClaims {
     pub ver: u64,
-    #[serde(default, rename = "iss")]
+    #[serde(default, rename = "iss", skip_serializing_if = "Option::is_none")]
     pub issuer: Option<String>,
     #[serde(rename = "aud")]
     pub audience: String,
     #[serde(rename = "exp")]
     pub expiry: u64,
-    #[serde(default, rename = "nbf")]
+    #[serde(default, rename = "nbf", skip_serializing_if = "Option::is_none")]
     pub before: Option<u64>,
-    #[serde(default, rename = "iat")]
+    #[serde(default, rename = "iat", skip_serializing_if = "Option::is_none")]
     pub issued: Option<u64>,
-    #[serde(default, rename = "jti")]
+    #[serde(default, rename = "jti", skip_serializing_if = "Option::is_none")]
     pub json_tid: Option<String>,
-    #[serde(default, rename = "cnf")]
+    #[serde(default, rename = "cnf", skip_serializing_if = "Option::is_none")]
     pub confirmation: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ip: Option<Vec<String>>,
-    #[serde(default, rename = "ext")]
+    #[serde(default, rename = "ext", skip_serializing_if = "Option::is_none")]
     pub extensions: Option<Value>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<Value>,
 }
 
 impl TokenClaims {
+    pub fn issue(&self, signing_key: &[u8; 32]) -> Result<Vec<u8>, TokenError> {
+        let header = TokenHeader {
+            alg: "EdDSA".to_owned(),
+            typ: "RIN".to_owned(),
+        };
+        let header = serde_json::to_vec(&header).map_err(|_| TokenError::InvalidHeader)?;
+        let payload = serde_json::to_vec(self).map_err(|_| TokenError::InvalidPayload)?;
+        let mut token = URL_SAFE_NO_PAD.encode(header);
+        token.push('.');
+        URL_SAFE_NO_PAD.encode_string(payload, &mut token);
+        let signature = ed25519_sign(signing_key, token.as_bytes());
+        token.push('.');
+        URL_SAFE_NO_PAD.encode_string(signature, &mut token);
+        let token = token.into_bytes();
+        Token::parse(&token)?;
+        Ok(token)
+    }
+
     pub fn validate_audience(&self, audience: &str) -> Result<(), TokenError> {
         if self.audience == audience {
             Ok(())
@@ -86,6 +104,10 @@ impl TokenClaims {
             Err(TokenError::InvalidConfirmation)
         }
     }
+}
+
+pub fn confirmation_thumbprint(client_public: &[u8; 32]) -> String {
+    URL_SAFE_NO_PAD.encode(sha256(client_public))
 }
 
 fn decode_base64url(input: &str) -> Option<Vec<u8>> {

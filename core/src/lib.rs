@@ -72,8 +72,9 @@ pub use record::{Record, RecordError, RecordType, records};
 pub use secure::{DatagramRecord, OpenedRecord, RecordCipher, ReplayWindow, SecureError};
 pub use service::{
     CapabilitiesRequest, DeliveryMode, ExtensionRequest, ExtensionResponse, GroupFilter, Host,
-    IpFamily, IpGroup, IpRequest, IpResponse, Request, Response, ResponseStatus, ServiceError,
-    ServiceId, ServiceRequest, TcpRequest, UdpRequest, UdpResponse,
+    IpFamily, IpGroup, IpRequest, IpResponse, MAX_UDP_PAYLOAD_SIZE, Request, Response,
+    ResponseStatus, ServiceError, ServiceId, ServiceRequest, TcpRequest, UdpCapsuleReader,
+    UdpRequest, UdpResponse, encode_udp_capsule,
 };
 #[cfg(feature = "crypto")]
 pub use session::{

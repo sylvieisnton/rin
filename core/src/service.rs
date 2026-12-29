@@ -1,13 +1,14 @@
 use crate::codec::{ReadError, Reader, pairs};
 use crate::error::ErrorCode;
 use crate::ip::{ConfigError, IpConfig, MAX_GROUPS};
-use crate::varint::{self, EncodeError};
+use crate::varint::{self, DecodeError, EncodeError, MAX_VARINT_SIZE};
 
 pub use crate::ip::IpGroup;
 
 pub const MAX_REQUEST_SIZE: usize = 16_384;
 pub const MAX_EARLY_DATA_SIZE: usize = 16_384;
 pub const MAX_DETAIL_SIZE: usize = 1024;
+pub const MAX_UDP_PAYLOAD_SIZE: usize = 65_535;
 
 pub const IP_PARAM_LEASE: u64 = 0x01;
 pub const IP_PARAM_MTU: u64 = 0x02;
@@ -52,11 +53,11 @@ pub struct Request<'a> {
 
 impl<'a> Request<'a> {
     pub fn parse(input: &'a [u8]) -> Result<Self, ServiceError> {
-        if input.len() > MAX_REQUEST_SIZE {
-            return Err(ServiceError::RequestTooLarge { size: input.len() });
-        }
         let mut reader = Reader::new(input);
         let service = ServiceId::from_u64(reader.read_varint()?);
+        if service != ServiceId::TCP && input.len() > MAX_REQUEST_SIZE {
+            return Err(ServiceError::RequestTooLarge { size: input.len() });
+        }
         Ok(Self {
             service,
             body: reader.rest(),
@@ -108,10 +109,11 @@ impl<'a> Response<'a> {
         let status =
             ResponseStatus::from_u8(status).ok_or(ServiceError::InvalidStatus { status })?;
         let code = ErrorCode::from_wire(reader.read_varint()?);
-        let detail = reader.read_bytes()?;
-        if detail.len() > MAX_DETAIL_SIZE {
-            return Err(ServiceError::DetailTooLong { len: detail.len() });
+        let detail_len = usize::try_from(reader.read_varint()?).unwrap_or(usize::MAX);
+        if detail_len > MAX_DETAIL_SIZE {
+            return Err(ServiceError::DetailTooLong { len: detail_len });
         }
+        let detail = reader.read_exact(detail_len)?;
         let detail = core::str::from_utf8(detail).map_err(|_| ServiceError::InvalidDetailUtf8)?;
         if status == ResponseStatus::Ok && code != ErrorCode::NONE {
             return Err(ServiceError::NonzeroCodeOnOk {
@@ -309,14 +311,101 @@ pub struct UdpResponse {
 
 impl UdpResponse {
     pub fn parse(input: &[u8]) -> Result<Self, ServiceError> {
+        let (response, rest) = Self::parse_prefix(input)?;
+        expect_end(&Reader::new(rest))?;
+        Ok(response)
+    }
+
+    pub fn parse_prefix(input: &[u8]) -> Result<(Self, &[u8]), ServiceError> {
         let mut reader = Reader::new(input);
         let flow_id = reader.read_varint()?;
-        expect_end(&reader)?;
-        Ok(Self { flow_id })
+        Ok((Self { flow_id }, reader.rest()))
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         varint::encode_into(self.flow_id, out)
+    }
+}
+
+pub fn encode_udp_capsule(payload: &[u8], out: &mut Vec<u8>) -> Result<(), EncodeError> {
+    if payload.len() > MAX_UDP_PAYLOAD_SIZE {
+        return Err(EncodeError::ValueTooLarge);
+    }
+    put_bytes(out, payload)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UdpCapsuleReader {
+    header: [u8; MAX_VARINT_SIZE],
+    header_len: usize,
+    remaining: Option<usize>,
+    payload: Vec<u8>,
+    failed: bool,
+}
+
+impl UdpCapsuleReader {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn finish(&self) -> Result<(), ServiceError> {
+        if self.failed {
+            return Err(ServiceError::CapsuleFailed);
+        }
+        if self.header_len != 0 || self.remaining.is_some() {
+            return Err(ServiceError::Truncated);
+        }
+        Ok(())
+    }
+
+    pub fn next_payload(&mut self, input: &mut &[u8]) -> Result<Option<&[u8]>, ServiceError> {
+        if self.failed {
+            return Err(ServiceError::CapsuleFailed);
+        }
+        let remaining = match self.remaining {
+            Some(remaining) => remaining,
+            None => {
+                self.payload.clear();
+                let Some(length) = self.read_length(input)? else {
+                    return Ok(None);
+                };
+                length
+            }
+        };
+        let take = remaining.min(input.len());
+        let (chunk, rest) = input.split_at(take);
+        *input = rest;
+        self.payload.extend_from_slice(chunk);
+        if take < remaining {
+            self.remaining = Some(remaining - take);
+            return Ok(None);
+        }
+        self.remaining = None;
+        Ok(Some(&self.payload))
+    }
+
+    fn read_length(&mut self, input: &mut &[u8]) -> Result<Option<usize>, ServiceError> {
+        while let Some((&byte, rest)) = input.split_first() {
+            self.header[self.header_len] = byte;
+            self.header_len += 1;
+            *input = rest;
+            match varint::decode(&self.header[..self.header_len]) {
+                Ok((length, _)) => {
+                    self.header_len = 0;
+                    if length > MAX_UDP_PAYLOAD_SIZE as u64 {
+                        self.failed = true;
+                        return Err(ServiceError::UdpPayloadTooLarge { size: length });
+                    }
+                    return Ok(Some(length as usize));
+                }
+                Err(DecodeError::Truncated) => {}
+                Err(_) => {
+                    self.failed = true;
+                    return Err(ServiceError::NonCanonicalVarint);
+                }
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -389,8 +478,11 @@ impl<'a> IpRequest<'a> {
         if input.len() > MAX_REQUEST_SIZE {
             return Err(ServiceError::RequestTooLarge { size: input.len() });
         }
+        let mut reader = Reader::new(input);
+        let params = reader.read_bytes()?;
+        expect_end(&reader)?;
         let mut request = Self::default();
-        for pair in pairs(input) {
+        for pair in pairs(params) {
             let pair = pair.map_err(ServiceError::MalformedTlv)?;
             let (ty, value) = pair.into_parts();
             match ty {
@@ -448,21 +540,22 @@ impl<'a> IpRequest<'a> {
         if self.groups.len() > MAX_GROUPS {
             return Err(EncodeError::ValueTooLarge);
         }
+        let mut params = Vec::new();
         if let Some(lease) = self.lease {
-            put_tlv(out, IP_PARAM_LEASE, lease.as_bytes())?;
+            put_tlv(&mut params, IP_PARAM_LEASE, lease.as_bytes())?;
         }
         if let Some(mtu) = self.mtu {
-            put_tlv(out, IP_PARAM_MTU, &mtu.to_be_bytes())?;
+            put_tlv(&mut params, IP_PARAM_MTU, &mtu.to_be_bytes())?;
         }
         if let Some(delivery) = self.delivery {
-            put_tlv(out, IP_PARAM_DELIVERY, &[delivery.to_u8()])?;
+            put_tlv(&mut params, IP_PARAM_DELIVERY, &[delivery.to_u8()])?;
         }
         for group in &self.groups {
             let mut value = Vec::new();
             group.encode(&mut value)?;
-            put_tlv(out, IP_PARAM_GROUP, &value)?;
+            put_tlv(&mut params, IP_PARAM_GROUP, &value)?;
         }
-        Ok(())
+        put_bytes(out, &params)
     }
 }
 
@@ -591,7 +684,13 @@ impl<'a> ServiceRequest<'a> {
         let request = Request::parse(input)?;
         match request.service.to_u64() {
             0x01 => {
-                let (request, early_data) = TcpRequest::parse_prefix(request.body)?;
+                let (request, early_data) =
+                    TcpRequest::parse_prefix(request.body).map_err(|error| match error {
+                        ServiceError::Truncated if input.len() > MAX_REQUEST_SIZE => {
+                            ServiceError::RequestTooLarge { size: input.len() }
+                        }
+                        error => error,
+                    })?;
                 Ok(Self::Tcp {
                     request,
                     early_data,
@@ -693,6 +792,10 @@ pub enum ServiceError {
         len: usize,
     },
     InvalidDetailUtf8,
+    UdpPayloadTooLarge {
+        size: u64,
+    },
+    CapsuleFailed,
 }
 
 impl ServiceError {
@@ -715,10 +818,12 @@ impl ServiceError {
             | Self::NonzeroCodeOnOk { .. }
             | Self::DetailTooLong { .. }
             | Self::InvalidDetailUtf8 => Some(ErrorCode::PROTOCOL),
+            Self::UdpPayloadTooLarge { .. } => Some(ErrorCode::DATAGRAM_TOO_LARGE),
             Self::Truncated
             | Self::NonCanonicalVarint
             | Self::ExceedsLimit
-            | Self::TrailingBytes => None,
+            | Self::TrailingBytes
+            | Self::CapsuleFailed => None,
         }
     }
 }

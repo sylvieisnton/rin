@@ -6,11 +6,12 @@ use crate::crypto::{CryptoError, init_datagram_secret, next_datagram_secret};
 use crate::frame::Direction;
 use crate::ip::{IpDelivery, IpFlow, MAX_IP_DATAGRAM_PAYLOAD};
 use crate::mux::{Role, StreamId};
-use crate::params::{FEATURE_IP, FEATURE_IP_DATAGRAM, SessionParams};
+use crate::params::{FEATURE_IP, FEATURE_IP_DATAGRAM, FEATURE_UDP_DELIVERY_MODES, SessionParams};
 use crate::secure::{
     AEAD_TAG_SIZE, DatagramRecord, ReplayWindow, SecureError, datagram_flow_keys, encrypt_datagram,
     open_datagram,
 };
+use crate::service::{DeliveryMode, MAX_UDP_PAYLOAD_SIZE, ServiceId};
 use crate::varint;
 
 use super::{Session, SessionError, SessionEvent, SessionState};
@@ -27,6 +28,7 @@ pub(super) struct Datagrams {
     transmitted_generation: u32,
     send_limit: usize,
     receive_limit: u32,
+    features: u64,
     flows: HashMap<u64, DatagramFlow>,
     streams: HashMap<StreamId, u64>,
     used_ids: HashSet<u64>,
@@ -34,8 +36,15 @@ pub(super) struct Datagrams {
 
 struct DatagramFlow {
     stream_id: StreamId,
+    service: ServiceId,
     limit: u32,
     send: Option<SendFlow>,
+}
+
+impl DatagramFlow {
+    fn accepts_empty(&self) -> bool {
+        self.service == ServiceId::UDP
+    }
 }
 
 struct SendFlow {
@@ -149,12 +158,19 @@ impl Datagrams {
         true
     }
 
-    fn send_budget(&self, flow_id: u64, limit: u32) -> usize {
+    fn is_udp_stream(&self, stream_id: StreamId) -> bool {
+        self.streams
+            .get(&stream_id)
+            .and_then(|flow_id| self.flows.get(flow_id))
+            .is_some_and(|flow| flow.service == ServiceId::UDP)
+    }
+
+    fn send_budget(&self, flow_id: u64, service: ServiceId, limit: u32) -> usize {
         let record_limit = self.send_limit.min(limit as usize);
         let overhead = record_overhead(flow_id, u64::from(self.send.generation));
         record_limit
             .saturating_sub(overhead)
-            .min(MAX_IP_DATAGRAM_PAYLOAD)
+            .min(max_payload(service))
     }
 }
 
@@ -164,14 +180,9 @@ impl Session {
         local: &SessionParams<'_>,
         peer: &SessionParams<'_>,
     ) -> Result<(), SessionError> {
-        const FEATURES: u64 = FEATURE_IP | FEATURE_IP_DATAGRAM;
         let send_limit = peer.max_datagram_size() as usize;
         let receive_limit = local.max_datagram_size();
-        if !local.has_feature(FEATURES)
-            || !peer.has_feature(FEATURES)
-            || send_limit == 0
-            || receive_limit == 0
-        {
+        if send_limit == 0 || receive_limit == 0 {
             return Ok(());
         }
         let traffic = self
@@ -188,6 +199,7 @@ impl Session {
             transmitted_generation: 0,
             send_limit,
             receive_limit,
+            features: local.feature_bits() & peer.feature_bits(),
             flows: HashMap::new(),
             streams: HashMap::new(),
             used_ids: HashSet::new(),
@@ -201,13 +213,51 @@ impl Session {
         flow: IpFlow<'_>,
         max_datagram_size: Option<u32>,
     ) -> Result<(), SessionError> {
-        if self.state != SessionState::Established {
-            return Err(SessionError::WrongState { state: self.state });
-        }
         if flow.delivery != IpDelivery::Datagram {
             return Err(DatagramError::Unavailable.into());
         }
-        if flow.flow_id > varint::MAX {
+        self.register_datagram_flow(
+            stream_id,
+            ServiceId::IP,
+            FEATURE_IP | FEATURE_IP_DATAGRAM,
+            flow.flow_id,
+            max_datagram_size,
+        )
+    }
+
+    pub fn register_udp_datagram_flow(
+        &mut self,
+        stream_id: StreamId,
+        flow_id: u64,
+        delivery: DeliveryMode,
+        max_datagram_size: Option<u32>,
+    ) -> Result<(), SessionError> {
+        let required_features = match delivery {
+            DeliveryMode::Auto => 0,
+            DeliveryMode::DatagramOnly => FEATURE_UDP_DELIVERY_MODES,
+            DeliveryMode::Reliable => return Err(DatagramError::Unavailable.into()),
+        };
+        self.register_datagram_flow(
+            stream_id,
+            ServiceId::UDP,
+            required_features,
+            flow_id,
+            max_datagram_size,
+        )
+    }
+
+    fn register_datagram_flow(
+        &mut self,
+        stream_id: StreamId,
+        service: ServiceId,
+        required_features: u64,
+        flow_id: u64,
+        max_datagram_size: Option<u32>,
+    ) -> Result<(), SessionError> {
+        if self.state != SessionState::Established {
+            return Err(SessionError::WrongState { state: self.state });
+        }
+        if flow_id > varint::MAX {
             return Err(DatagramError::InvalidFlowId.into());
         }
         let stream = self
@@ -222,26 +272,29 @@ impl Session {
             return Err(DatagramError::ControlStream.into());
         }
         let datagrams = self.datagrams.as_mut().ok_or(DatagramError::Unavailable)?;
-        if datagrams.used_ids.contains(&flow.flow_id) || datagrams.streams.contains_key(&stream_id)
-        {
+        if datagrams.features & required_features != required_features {
+            return Err(DatagramError::Unavailable.into());
+        }
+        if datagrams.used_ids.contains(&flow_id) || datagrams.streams.contains_key(&stream_id) {
             return Err(DatagramError::DuplicateFlow.into());
         }
         if datagrams.used_ids.len() == MAX_FLOW_IDS {
             return Err(DatagramError::FlowLimit.into());
         }
         let limit = max_datagram_size.unwrap_or(u32::MAX);
-        if datagrams.send_budget(flow.flow_id, limit) == 0
+        if datagrams.send_budget(flow_id, service, limit) == 0
             || limit.min(datagrams.receive_limit) as usize
-                <= record_overhead(flow.flow_id, u64::from(datagrams.receive.epoch.generation))
+                <= record_overhead(flow_id, u64::from(datagrams.receive.epoch.generation))
         {
             return Err(DatagramError::Unavailable.into());
         }
-        datagrams.used_ids.insert(flow.flow_id);
-        datagrams.streams.insert(stream_id, flow.flow_id);
+        datagrams.used_ids.insert(flow_id);
+        datagrams.streams.insert(stream_id, flow_id);
         datagrams.flows.insert(
-            flow.flow_id,
+            flow_id,
             DatagramFlow {
                 stream_id,
+                service,
                 limit,
                 send: None,
             },
@@ -264,11 +317,16 @@ impl Session {
     }
 
     pub(super) fn retire_finished_datagram_stream(&mut self, stream_id: StreamId) {
-        if self
+        let stream_closed = self
             .mux
             .as_ref()
             .and_then(|mux| mux.stream(stream_id))
-            .is_none_or(|stream| stream.is_closed())
+            .is_none_or(|stream| stream.is_closed());
+        if stream_closed
+            || self
+                .datagrams
+                .as_ref()
+                .is_some_and(|datagrams| datagrams.is_udp_stream(stream_id))
         {
             self.retire_datagram_stream(stream_id);
         }
@@ -283,7 +341,7 @@ impl Session {
         if !self.can_send_datagram(flow) {
             return None;
         }
-        Some(datagrams.send_budget(flow_id, flow.limit))
+        Some(datagrams.send_budget(flow_id, flow.service, flow.limit))
     }
 
     pub fn send_datagram(&mut self, flow_id: u64, payload: &[u8]) -> Result<Vec<u8>, SessionError> {
@@ -298,8 +356,8 @@ impl Session {
         if !self.can_send_datagram(flow) {
             return Err(DatagramError::ControlStream.into());
         }
-        let limit = datagrams.send_budget(flow_id, flow.limit);
-        if payload.is_empty() {
+        let limit = datagrams.send_budget(flow_id, flow.service, flow.limit);
+        if payload.is_empty() && !flow.accepts_empty() {
             return Err(DatagramError::EmptyPayload.into());
         }
         if payload.len() > limit {
@@ -369,9 +427,10 @@ impl Session {
         let Some(flow) = datagrams.flows.get(&flow_id) else {
             return Ok(None);
         };
+        let accepts_empty = flow.accepts_empty();
         let plaintext_len = record.ciphertext().len() - AEAD_TAG_SIZE;
         if input.len() > flow.limit as usize
-            || plaintext_len > MAX_IP_DATAGRAM_PAYLOAD
+            || plaintext_len > max_payload(flow.service)
             || record.packet_number() >= PACKET_NUMBER_LIMIT
             || self
                 .mux
@@ -392,7 +451,7 @@ impl Session {
             return Ok(None);
         };
         match epoch.open(&record) {
-            Ok(payload) if payload.is_empty() => Ok(None),
+            Ok(payload) if payload.is_empty() && !accepts_empty => Ok(None),
             Ok(payload) => {
                 self.touch();
                 Ok(Some(SessionEvent::Datagram { flow_id, payload }))
@@ -406,6 +465,14 @@ impl Session {
                 Err(error.into())
             }
         }
+    }
+}
+
+fn max_payload(service: ServiceId) -> usize {
+    if service == ServiceId::UDP {
+        MAX_UDP_PAYLOAD_SIZE
+    } else {
+        MAX_IP_DATAGRAM_PAYLOAD
     }
 }
 

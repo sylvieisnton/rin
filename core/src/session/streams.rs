@@ -23,6 +23,20 @@ impl Session {
         Ok(stream)
     }
 
+    pub fn is_stream_closed(&self, stream_id: StreamId) -> bool {
+        self.mux
+            .as_ref()
+            .is_some_and(|mux| mux.is_retired(stream_id))
+    }
+
+    pub fn send_capacity(&self, stream_id: StreamId) -> Result<u64, SessionError> {
+        self.mux
+            .as_ref()
+            .ok_or(SessionError::WrongState { state: self.state })?
+            .send_capacity(stream_id)
+            .map_err(SessionError::Mux)
+    }
+
     pub fn send_data(
         &mut self,
         stream_id: StreamId,
@@ -73,6 +87,9 @@ impl Session {
         stream_id: StreamId,
         code: ErrorCode,
     ) -> Result<(), SessionError> {
+        if self.mux_mut()?.is_retired(stream_id) {
+            return Ok(());
+        }
         let final_size = self.mux_mut()?.reset_stream(stream_id)?;
         self.retire_datagram_stream(stream_id);
         self.queue_frame(Frame::ResetStream {
@@ -87,6 +104,9 @@ impl Session {
         stream_id: StreamId,
         code: ErrorCode,
     ) -> Result<(), SessionError> {
+        if self.is_stream_closed(stream_id) {
+            return Ok(());
+        }
         self.queue_frame(Frame::StopSending {
             stream_id: stream_id.value(),
             code,
@@ -111,6 +131,9 @@ impl Session {
         stream_id: StreamId,
         increment: u64,
     ) -> Result<(), SessionError> {
+        if self.mux_mut()?.is_retired(stream_id) {
+            return Ok(());
+        }
         self.mux_mut()?.grant_stream_data(stream_id, increment)?;
         self.queue_frame(Frame::MaxStreamData {
             stream_id: stream_id.value(),
@@ -136,6 +159,9 @@ impl Session {
         urgency: Urgency,
         incremental: bool,
     ) -> Result<(), SessionError> {
+        if self.mux_mut()?.is_retired(stream_id) {
+            return Ok(());
+        }
         self.mux_mut()?
             .set_priority(stream_id, urgency, incremental)?;
         self.queue_frame(Frame::StreamPriority {
@@ -150,6 +176,10 @@ impl Session {
             return Err(SessionError::WrongState { state: self.state });
         }
         self.flush_frames()?;
+        self.queue_key_update()
+    }
+
+    pub(super) fn queue_key_update(&mut self) -> Result<u32, SessionError> {
         let next_epoch = self
             .datagrams
             .as_ref()

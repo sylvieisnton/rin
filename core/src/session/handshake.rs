@@ -14,7 +14,7 @@ use crate::crypto::{
 use crate::error::ErrorCode;
 use crate::frame::frames;
 use crate::handshake::{AuthMethod, ClientHello, Retry, ServerHello};
-use crate::mux::{Mux, Role};
+use crate::mux::{Mux, MuxLimits, Role};
 use crate::params::{Profile, SessionParams, TYPE_PROFILE_SELECTED};
 use crate::record::{Record, RecordType};
 use crate::secure::{OpenedRecord, RecordCipher};
@@ -88,6 +88,80 @@ impl Session {
         self.queue_plaintext(RecordType::RETRY, &body)
     }
 
+    pub fn accept_client(&mut self) -> Result<(), SessionError> {
+        let server = self.server.clone().ok_or(SessionError::WrongRole)?;
+        self.accept_client_with(&server.params, server.mux_limits)
+    }
+
+    pub fn accept_client_with(
+        &mut self,
+        server_params: &[u8],
+        mux_limits: MuxLimits,
+    ) -> Result<(), SessionError> {
+        if self.state != SessionState::WaitAccept {
+            return Err(SessionError::WrongState { state: self.state });
+        }
+        let server = self.server.clone().ok_or(SessionError::WrongRole)?;
+        let peer_params = self.peer_params.clone();
+        let peer = SessionParams::parse(&peer_params)?;
+        let mut local = SessionParams::parse(server_params)?;
+        let profile = self
+            .profile_policy
+            .as_ref()
+            .map_or(ProfileId::NONE, ProfilePolicy::profile);
+        if local.profiles().is_some() {
+            return Err(ShapingError::ProfileDirection.into());
+        }
+        if local.get(TYPE_PROFILE_SELECTED).is_some() && local.profile_selected() != profile.get() {
+            return Err(ShapingError::ProfilePolicyMismatch.into());
+        }
+        let server_eph = x25519_public(&server.server_eph_private);
+        let shared = x25519_shared(&server.server_eph_private, &self.client_eph)?;
+        let mut selected = Vec::new();
+        if profile != ProfileId::NONE {
+            local.set_profile_selected(profile.get());
+        }
+        let params =
+            if profile != ProfileId::NONE || local.feature_bits() & !peer.feature_bits() != 0 {
+                local.retain_features(peer.feature_bits());
+                local.encode(&mut selected)?;
+                &selected[..]
+            } else {
+                server_params
+            };
+        let sh_body = self.queue_server_hello(ErrorCode::NONE, server_eph, params)?;
+        let transcript = transcript_hash(&self.ch_body, &sh_body);
+        let traffic = derive_traffic_secrets(&transcript, &shared)?;
+
+        self.mux = Some(Mux::new(Role::Server, mux_limits, peer_mux_limits(&peer)));
+        self.send_max_record_size = peer.max_record_size() as usize;
+        self.transcript = transcript;
+        self.traffic = Some(traffic);
+        self.sh_body = sh_body;
+        self.send_cipher = Some(RecordCipher::new(traffic.s2c)?);
+        self.recv_cipher = Some(RecordCipher::new(traffic.c2s)?);
+        self.configure_datagrams(&local, &peer)?;
+        if let Some(policy) = &self.profile_policy {
+            self.install_shaping(policy.shaping().clone(), local.max_record_size())?;
+        }
+        let own_finished = verify_data(&traffic.s2c, &transcript)?;
+        self.queue_protected(RecordType::FINISHED, &own_finished)?;
+        self.state = SessionState::WaitFinished;
+        Ok(())
+    }
+
+    pub fn reject_client(&mut self, code: ErrorCode) -> Result<(), SessionError> {
+        if self.state != SessionState::WaitAccept {
+            return Err(SessionError::WrongState { state: self.state });
+        }
+        if code == ErrorCode::NONE {
+            return Err(SessionError::InvalidRejectCode);
+        }
+        self.queue_server_hello(code, [0; 32], &[])?;
+        self.state = SessionState::Closing;
+        Ok(())
+    }
+
     pub(super) fn receive_record(
         &mut self,
         record: Record<'_>,
@@ -95,6 +169,7 @@ impl Session {
     ) -> Result<(), SessionError> {
         match self.state {
             SessionState::WaitClientHello => self.receive_client_hello(record, events),
+            SessionState::WaitAccept => self.receive_before_accept(record, events),
             SessionState::WaitServerHello => self.receive_server_hello(record, events),
             SessionState::WaitFinished => self.receive_finished(record, events),
             SessionState::Established | SessionState::Draining => {
@@ -102,6 +177,20 @@ impl Session {
             }
             SessionState::Closing | SessionState::Closed => Ok(()),
         }
+    }
+
+    fn receive_before_accept(
+        &mut self,
+        record: Record<'_>,
+        events: &mut Vec<SessionEvent>,
+    ) -> Result<(), SessionError> {
+        if record.ty() != RecordType::HANDSHAKE_CLOSE {
+            return Err(SessionError::UnexpectedRecordType(record.ty().to_u8()));
+        }
+        let close = crate::handshake::HandshakeClose::parse(record.body())?;
+        events.push(SessionEvent::HandshakeFailed { code: close.code });
+        self.state = SessionState::Closed;
+        Ok(())
     }
 
     fn receive_client_hello(
@@ -119,13 +208,16 @@ impl Session {
             return Err(SessionError::UnexpectedRecordType(record.ty().to_u8()));
         }
         let hello = ClientHello::parse(record.body())?;
-        let client_eph = hello.client_eph;
-        let peer = SessionParams::parse(hello.params)?;
-        let peer_limits = peer_mux_limits(&peer);
-        let peer_max_record_size = peer.max_record_size() as usize;
-        self.ch_body = record.body().to_vec();
-
         let server = self.server.clone().ok_or(SessionError::WrongRole)?;
+        if server.retry.is_some() && hello.cookie.is_empty() && hello.retry_nonce == [0; 32] {
+            events.push(SessionEvent::RetryRequired);
+            return Ok(());
+        }
+        let peer = SessionParams::parse(hello.params)?;
+        self.ch_body = record.body().to_vec();
+        self.peer_params = hello.params.to_vec();
+        self.client_eph = hello.client_eph;
+
         if hello.version_min > server.version || hello.version_max < server.version {
             self.queue_server_hello(ErrorCode::VERSION_NEGOTIATION_FAILED, [0; 32], &[])?;
             self.state = SessionState::Closing;
@@ -160,24 +252,22 @@ impl Session {
             }
             .verify(&hello)
         };
-        if let Err(error) = auth_result {
-            let code = error.code();
-            self.queue_server_hello(code, [0; 32], &[])?;
-            self.state = SessionState::Closing;
-            events.push(SessionEvent::HandshakeFailed { code });
-            return Ok(());
-        }
+        let verified_client = match auth_result {
+            Ok(verified_client) => verified_client,
+            Err(error) => {
+                let code = error.code();
+                self.queue_server_hello(code, [0; 32], &[])?;
+                self.state = SessionState::Closing;
+                events.push(SessionEvent::HandshakeFailed { code });
+                return Ok(());
+            }
+        };
 
-        let server_eph = x25519_public(&server.server_eph_private);
-        let mut local = SessionParams::parse(&server.params)?;
         let profile = self
             .profile_policy
             .as_ref()
             .map_or(ProfileId::NONE, ProfilePolicy::profile);
         if peer.get(TYPE_PROFILE_SELECTED).is_some()
-            || local.profiles().is_some()
-            || (local.get(TYPE_PROFILE_SELECTED).is_some()
-                && local.profile_selected() != profile.get())
             || Self::check_profile(
                 self.profile_policy.as_ref(),
                 peer.profiles().unwrap_or_default(),
@@ -192,37 +282,9 @@ impl Session {
             });
             return Ok(());
         }
-        let mut selected = Vec::new();
-        if profile != ProfileId::NONE {
-            local.set_profile_selected(profile.get());
-        }
-        let params =
-            if profile != ProfileId::NONE || local.feature_bits() & !peer.feature_bits() != 0 {
-                local.retain_features(peer.feature_bits());
-                local.encode(&mut selected)?;
-                &selected
-            } else {
-                &server.params
-            };
-        let sh_body = self.queue_server_hello(ErrorCode::NONE, server_eph, params)?;
-        let shared = x25519_shared(&server.server_eph_private, &client_eph)?;
-        let transcript = transcript_hash(&self.ch_body, &sh_body);
-        let traffic = derive_traffic_secrets(&transcript, &shared)?;
-
-        self.mux = Some(Mux::new(Role::Server, server.mux_limits, peer_limits));
-        self.send_max_record_size = peer_max_record_size;
-        self.transcript = transcript;
-        self.traffic = Some(traffic);
-        self.sh_body = sh_body;
-        self.send_cipher = Some(RecordCipher::new(traffic.s2c)?);
-        self.recv_cipher = Some(RecordCipher::new(traffic.c2s)?);
-        self.configure_datagrams(&local, &peer)?;
-        if let Some(policy) = &self.profile_policy {
-            self.install_shaping(policy.shaping().clone(), local.max_record_size())?;
-        }
-        let own_finished = verify_data(&traffic.s2c, &transcript)?;
-        self.queue_protected(RecordType::FINISHED, &own_finished)?;
-        self.state = SessionState::WaitFinished;
+        self.verified_client = Some(verified_client);
+        self.state = SessionState::WaitAccept;
+        events.push(SessionEvent::ClientAuthenticated);
         Ok(())
     }
 
@@ -293,6 +355,7 @@ impl Session {
                 self.transcript = transcript;
                 self.traffic = Some(traffic);
                 self.sh_body = record.body().to_vec();
+                self.peer_params = hello.params.to_vec();
                 self.send_cipher = Some(RecordCipher::new(traffic.c2s)?);
                 self.recv_cipher = Some(RecordCipher::new(traffic.s2c)?);
                 self.configure_datagrams(&local, &peer)?;

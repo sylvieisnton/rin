@@ -8,6 +8,9 @@ use crate::varint::{self, EncodeError};
 pub const DATAGRAM_RECORD_TYPE: u8 = RecordType::DATAGRAM.to_u8();
 pub const AEAD_TAG_SIZE: usize = PROTECTED_RECORD_OVERHEAD;
 
+const KEY_UPDATE_RECORD_THRESHOLD: u64 = (1 << 23) - 2;
+const KEY_UPDATE_BYTE_THRESHOLD: u64 = (1 << 30) - (1 << 21);
+
 #[derive(Clone)]
 pub struct RecordCipher {
     next_secret: [u8; 32],
@@ -15,6 +18,7 @@ pub struct RecordCipher {
     init_vect: [u8; 12],
     generation: u32,
     sequence: u64,
+    protected_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +36,7 @@ impl RecordCipher {
             init_vect: keys.init_vect,
             generation: 0,
             sequence: 0,
+            protected_bytes: 0,
         })
     }
 
@@ -41,6 +46,11 @@ impl RecordCipher {
 
     pub const fn sequence(&self) -> u64 {
         self.sequence
+    }
+
+    pub const fn needs_key_update(&self) -> bool {
+        self.sequence >= KEY_UPDATE_RECORD_THRESHOLD
+            || self.protected_bytes >= KEY_UPDATE_BYTE_THRESHOLD
     }
 
     pub fn encrypt(
@@ -144,6 +154,7 @@ impl RecordCipher {
         out.extend_from_slice(&header);
         out.extend_from_slice(&ciphertext);
         self.sequence += 1;
+        self.protected_bytes = self.protected_bytes.saturating_add(ciphertext_len as u64);
         Ok(())
     }
 
@@ -164,6 +175,7 @@ impl RecordCipher {
         self.init_vect = keys.init_vect;
         self.generation = generation;
         self.sequence = 0;
+        self.protected_bytes = 0;
         Ok(())
     }
 }

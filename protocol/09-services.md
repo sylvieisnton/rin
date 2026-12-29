@@ -87,11 +87,19 @@ Delivery modes:
 - Datagram-only (2)
     - Datagrams only. Without a datagram carrier, the request fails with `UNSUPPORTED` before DNS or dialing. Oversized payloads are dropped and never sent reliably.
 
+Datagram delivery requires a nonzero `MAX_DATAGRAM_SIZE` from both peers and does not depend on any IP feature bit. Delivery modes 1 and 2 require the negotiated `UDP_DELIVERY_MODES` bit (0x0008).
+
 Explicit modes never silently downgrade. A flow ends on `FIN`, `RESET`, or session close, and datagrams for an unknown or retired flow are dropped.
 
 ## 9.4 IP
 
-The IP service is specified in section 10. Its request is a TLV sequence:
+The IP service is specified in section 10. Its request is a length-prefixed TLV sequence:
+
+```text
+params:bytes      TLV sequence
+```
+
+The TLV types are:
 
 | Type | Name | Value |
 | --- | --- | --- |

@@ -133,7 +133,29 @@ impl Mux {
         Ok(stream_id)
     }
 
+    pub fn is_retired(&self, stream_id: StreamId) -> bool {
+        let local = stream_id.initiator() == self.role;
+        let next = match (local, stream_id.direction()) {
+            (true, Direction::Bidirectional) => self.next_local_bidi,
+            (true, Direction::Unidirectional) => self.next_local_uni,
+            (false, Direction::Bidirectional) => self.next_peer_bidi,
+            (false, Direction::Unidirectional) => self.next_peer_uni,
+        };
+        stream_id.index() < next && !self.streams.contains_key(&stream_id.value())
+    }
+
+    fn has_send_side(&self, stream_id: StreamId) -> bool {
+        stream_id.direction() == Direction::Bidirectional || stream_id.initiator() == self.role
+    }
+
+    fn has_recv_side(&self, stream_id: StreamId) -> bool {
+        stream_id.direction() == Direction::Bidirectional || stream_id.initiator() != self.role
+    }
+
     pub fn send_capacity(&self, stream_id: StreamId) -> Result<u64, MuxError> {
+        if self.is_retired(stream_id) && self.has_send_side(stream_id) {
+            return Ok(0);
+        }
         let stream = self
             .streams
             .get(&stream_id.value())
@@ -340,6 +362,9 @@ impl Mux {
                 increment,
             } => {
                 let stream_id = StreamId::new(stream_id);
+                if self.is_retired(stream_id) && self.has_send_side(stream_id) {
+                    return Ok(MuxEvent::Ignored);
+                }
                 let stream = self
                     .streams
                     .get_mut(&stream_id.value())
@@ -466,6 +491,9 @@ impl Mux {
         code: ErrorCode,
         final_size: u64,
     ) -> Result<MuxEvent<'static>, MuxError> {
+        if self.is_retired(stream_id) && self.has_recv_side(stream_id) {
+            return Ok(MuxEvent::Ignored);
+        }
         {
             let stream = self
                 .streams
@@ -514,6 +542,9 @@ impl Mux {
         stream_id: StreamId,
         code: ErrorCode,
     ) -> Result<MuxEvent<'static>, MuxError> {
+        if self.is_retired(stream_id) && self.has_send_side(stream_id) {
+            return Ok(MuxEvent::Ignored);
+        }
         let stream = self
             .streams
             .get(&stream_id.value())
@@ -554,9 +585,7 @@ impl Mux {
     }
 
     fn insert_stream(&mut self, stream_id: StreamId) {
-        let send = if stream_id.direction() == Direction::Bidirectional
-            || stream_id.initiator() == self.role
-        {
+        let send = if self.has_send_side(stream_id) {
             Some(SendState {
                 max_data: self.peer.initial_max_stream_data,
                 sent: 0,
@@ -566,9 +595,7 @@ impl Mux {
         } else {
             None
         };
-        let recv = if stream_id.direction() == Direction::Bidirectional
-            || stream_id.initiator() != self.role
-        {
+        let recv = if self.has_recv_side(stream_id) {
             Some(RecvState {
                 max_data: self.local.initial_max_stream_data,
                 received: 0,
@@ -588,21 +615,18 @@ impl Mux {
                 send,
                 recv,
                 priority: Priority::DEFAULT,
-                open: true,
             },
         );
     }
 
     fn mark_closed_if_done(&mut self, stream_id: StreamId) {
         let kind = stream_kind(self.role, stream_id);
-        let closed = match self.streams.get_mut(&stream_id.value()) {
-            Some(stream) if stream.open && stream.is_closed() => {
-                stream.open = false;
-                true
-            }
-            _ => false,
-        };
+        let closed = self
+            .streams
+            .get(&stream_id.value())
+            .is_some_and(|stream| stream.is_closed());
         if closed {
+            self.streams.remove(&stream_id.value());
             self.open_counts[kind] -= 1;
         }
     }
