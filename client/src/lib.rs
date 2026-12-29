@@ -10,6 +10,7 @@ pub mod config;
 pub mod credentials;
 pub mod discovery;
 pub mod error;
+pub mod services;
 pub mod session;
 pub mod tls;
 
@@ -21,6 +22,10 @@ pub use config::{
 pub use credentials::load_credentials;
 pub use discovery::{DISCOVERY_PATH, DISCOVERY_TIMEOUT, MAX_REDIRECTS, ServerTrust, resolve_trust};
 pub use error::ClientError;
+pub use services::{
+    Capabilities, Destination, MAX_UDP_ASSOCIATIONS, ServiceReceiver, TcpAdapter, UdpAdapter,
+    UdpReceiver, UdpSender, connect_tcp, connect_udp, query_capabilities,
+};
 pub use session::{
     DRAIN_TIMEOUT, HANDSHAKE_TIMEOUT, Requirements, SessionHandle, StreamReceiver, StreamSender,
     connect,

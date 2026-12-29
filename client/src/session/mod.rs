@@ -34,6 +34,10 @@ impl SessionHandle {
         &self.services
     }
 
+    pub(crate) async fn ended(&self) {
+        self.commands.closed().await;
+    }
+
     pub async fn open(
         &self,
         service: ServiceId,

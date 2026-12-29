@@ -7,7 +7,8 @@ use std::time::Duration;
 use btls::rand::rand_bytes;
 use rin_core::params::{
     DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_INITIAL_MAX_DATA, DEFAULT_INITIAL_MAX_STREAM_DATA,
-    FEATURE_PADDING, FEATURE_SESSION_DRAIN, Param, Profile, SessionParams,
+    FEATURE_PADDING, FEATURE_SESSION_DRAIN, FEATURE_UDP_DELIVERY_MODES, Param, Profile,
+    SessionParams,
 };
 use rin_core::service::ServiceId;
 use rin_core::{
@@ -53,7 +54,7 @@ pub async fn connect(
     if config.profile.as_ref().is_some_and(needs_padding) {
         required |= FEATURE_PADDING;
     }
-    let offered = required | FEATURE_SESSION_DRAIN | FEATURE_PADDING;
+    let offered = required | FEATURE_SESSION_DRAIN | FEATURE_PADDING | FEATURE_UDP_DELIVERY_MODES;
 
     let Dialed {
         sender,

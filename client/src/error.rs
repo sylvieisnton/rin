@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use btls::error::ErrorStack;
 use rin_core::crypto::token::TokenError;
 use rin_core::{
-    CarrierError, DiscoveryError, ErrorCode, SessionError, ShapingError, WebSocketError,
+    CarrierError, DiscoveryError, ErrorCode, ParamsError, ServiceError, SessionError, ShapingError,
+    WebSocketError,
 };
 
 use crate::config::CarrierKind;
@@ -80,6 +81,15 @@ pub enum ClientError {
     StreamLimit,
     Draining,
     StreamReset { code: ErrorCode },
+    ServiceRejected { code: ErrorCode, detail: String },
+    Service(ServiceError),
+    Params(ParamsError),
+    CapabilitiesTooLarge,
+    InvalidDestination,
+    PayloadTooLarge,
+    FlowClosed,
+    ListenNotLoopback,
+    Local(io::Error),
 }
 
 impl fmt::Display for ClientError {
@@ -231,6 +241,24 @@ impl fmt::Display for ClientError {
             Self::StreamLimit => formatter.write_str("stream limit reached"),
             Self::Draining => formatter.write_str("session is draining"),
             Self::StreamReset { code } => write!(formatter, "stream was reset with code {code}"),
+            Self::ServiceRejected { code, detail } => {
+                write!(
+                    formatter,
+                    "server rejected the request with code {code}: {detail:?}"
+                )
+            }
+            Self::Service(error) => write!(formatter, "invalid service message: {error:?}"),
+            Self::Params(error) => write!(formatter, "invalid parameters: {error:?}"),
+            Self::CapabilitiesTooLarge => formatter.write_str("capabilities response is too large"),
+            Self::InvalidDestination => formatter.write_str(
+                "destination needs a lowercase DNS name or an IP address and a nonzero port",
+            ),
+            Self::PayloadTooLarge => formatter.write_str("payload is too large"),
+            Self::FlowClosed => formatter.write_str("server closed the UDP flow"),
+            Self::ListenNotLoopback => {
+                formatter.write_str("the local adapter must listen on a loopback address")
+            }
+            Self::Local(error) => write!(formatter, "local socket failed: {error}"),
         }
     }
 }
@@ -238,7 +266,9 @@ impl fmt::Display for ClientError {
 impl std::error::Error for ClientError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io { error, .. } | Self::Connect { error, .. } => Some(error),
+            Self::Io { error, .. } | Self::Connect { error, .. } | Self::Local(error) => {
+                Some(error)
+            }
             Self::Transport(error) => Some(error),
             Self::TlsSetup(error) => Some(error),
             Self::Tls(error) => Some(error),
@@ -307,5 +337,17 @@ impl From<CarrierError> for ClientError {
 impl From<SessionError> for ClientError {
     fn from(error: SessionError) -> Self {
         Self::Session(error)
+    }
+}
+
+impl From<ServiceError> for ClientError {
+    fn from(error: ServiceError) -> Self {
+        Self::Service(error)
+    }
+}
+
+impl From<ParamsError> for ClientError {
+    fn from(error: ParamsError) -> Self {
+        Self::Params(error)
     }
 }
