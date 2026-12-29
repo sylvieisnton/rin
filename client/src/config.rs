@@ -130,6 +130,26 @@ impl Endpoint {
         &self.path
     }
 
+    pub fn origin(&self) -> String {
+        let scheme = match self.scheme {
+            Scheme::Tcp => "tcp",
+            Scheme::Tls => "tls",
+            Scheme::Ws => "ws",
+            Scheme::Wss => "wss",
+            Scheme::Https => "https",
+        };
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        if self.scheme.default_port() == Some(self.port) {
+            format!("{scheme}://{host}")
+        } else {
+            format!("{scheme}://{host}:{}", self.port)
+        }
+    }
+
     pub fn is_loopback(&self) -> bool {
         self.host
             .parse::<IpAddr>()
@@ -254,6 +274,8 @@ pub struct Config {
     pub profile: Option<ProfileSettings>,
     pub subprotocol: Option<String>,
     pub vpn: Option<VpnConfig>,
+    pub ca_file: Option<PathBuf>,
+    pub discovery_cache: Option<PathBuf>,
 }
 
 impl Config {
@@ -287,6 +309,8 @@ impl Config {
             profile: raw.profile.map(RawProfile::validate).transpose()?,
             subprotocol: raw.subprotocol,
             vpn: raw.vpn.map(RawVpn::validate).transpose()?,
+            ca_file: raw.ca_file.map(|path| directory.join(path)),
+            discovery_cache: raw.discovery_cache.map(|path| directory.join(path)),
         };
         config.validate()?;
         Ok(config)
@@ -391,6 +415,8 @@ struct RawConfig {
     profile: Option<RawProfile>,
     subprotocol: Option<String>,
     vpn: Option<RawVpn>,
+    ca_file: Option<PathBuf>,
+    discovery_cache: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]

@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Rin contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under Section 7: see COPYRIGHT.md.
+
+use std::io::{self, Write};
+use std::path::Path;
+use std::pin::Pin;
+
+use brotli_decompressor::Decompressor;
+use btls::ssl::{
+    CertificateCompressionAlgorithm, CertificateCompressor, SslConnector, SslMethod, SslVersion,
+};
+use tokio::net::TcpStream;
+use tokio_btls::SslStream;
+
+use crate::browser::{CIPHER_LIST, CURVES_LIST, SIGNATURE_ALGORITHMS};
+use crate::config::Endpoint;
+use crate::error::ClientError;
+
+const DECOMPRESSION_BUFFER_SIZE: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Alpn {
+    Web,
+    WebSocket,
+}
+
+impl Alpn {
+    const fn wire(self) -> &'static [u8] {
+        match self {
+            Self::Web => b"\x02h2\x08http/1.1",
+            Self::WebSocket => b"\x08http/1.1",
+        }
+    }
+}
+
+struct Brotli;
+
+impl CertificateCompressor for Brotli {
+    const ALGORITHM: CertificateCompressionAlgorithm = CertificateCompressionAlgorithm::BROTLI;
+    const CAN_COMPRESS: bool = false;
+    const CAN_DECOMPRESS: bool = true;
+
+    fn decompress<W>(&self, input: &[u8], output: &mut W) -> io::Result<()>
+    where
+        W: Write,
+    {
+        io::copy(
+            &mut Decompressor::new(input, DECOMPRESSION_BUFFER_SIZE),
+            output,
+        )?;
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct TlsClient {
+    connector: SslConnector,
+}
+
+impl TlsClient {
+    pub fn new(ca_file: Option<&Path>) -> Result<Self, ClientError> {
+        let mut builder = SslConnector::builder(SslMethod::tls())?;
+        builder.set_min_proto_version(Some(SslVersion::TLS1_2))?;
+        builder.set_max_proto_version(Some(SslVersion::TLS1_3))?;
+        builder.set_grease_enabled(true);
+        builder.set_permute_extensions(true);
+        builder.set_cipher_list(CIPHER_LIST)?;
+        builder.set_curves_list(CURVES_LIST)?;
+        builder.set_sigalgs_list(SIGNATURE_ALGORITHMS)?;
+        builder.enable_ocsp_stapling();
+        builder.enable_signed_cert_timestamps();
+        builder.add_certificate_compression_algorithm(Brotli)?;
+        if let Some(ca_file) = ca_file {
+            builder.set_ca_file(ca_file)?;
+        }
+        Ok(Self {
+            connector: builder.build(),
+        })
+    }
+
+    pub async fn connect(
+        &self,
+        host: &str,
+        port: u16,
+        alpn: Alpn,
+    ) -> Result<SslStream<TcpStream>, ClientError> {
+        let mut configuration = self.connector.configure()?;
+        configuration.set_alpn_protos(alpn.wire())?;
+        configuration.set_enable_ech_grease(true);
+        if alpn == Alpn::Web {
+            configuration.add_application_settings(b"h2")?;
+            configuration.set_alps_use_new_codepoint(true);
+        }
+        let ssl = configuration.into_ssl(host)?;
+
+        let mut stream = SslStream::new(ssl, connect_tcp(host, port).await?)?;
+        Pin::new(&mut stream).connect().await?;
+        if stream.ssl().version2() != Some(SslVersion::TLS1_3) {
+            return Err(ClientError::TlsVersion);
+        }
+        Ok(stream)
+    }
+}
+
+pub async fn connect_plaintext(endpoint: &Endpoint) -> Result<TcpStream, ClientError> {
+    if !endpoint.is_loopback() {
+        return Err(ClientError::PlaintextNotLoopback);
+    }
+    connect_tcp(endpoint.host(), endpoint.port()).await
+}
+
+async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, ClientError> {
+    let connect_error = |error| ClientError::Connect {
+        host: host.to_owned(),
+        error,
+    };
+    let stream = TcpStream::connect((host, port))
+        .await
+        .map_err(connect_error)?;
+    stream.set_nodelay(true).map_err(connect_error)?;
+    Ok(stream)
+}

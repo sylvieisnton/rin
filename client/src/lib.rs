@@ -4,11 +4,18 @@
 
 #![deny(unsafe_code)]
 
+pub mod browser;
 pub mod config;
+pub mod credentials;
+pub mod discovery;
 pub mod error;
+pub mod tls;
 
 pub use config::{
     AuthConfig, CarrierKind, Config, Endpoint, MAX_CONFIG_SIZE, ProfileSettings, Scheme, Trust,
     VpnConfig,
 };
+pub use credentials::load_credentials;
+pub use discovery::{DISCOVERY_PATH, DISCOVERY_TIMEOUT, MAX_REDIRECTS, ServerTrust, resolve_trust};
 pub use error::ClientError;
+pub use tls::{Alpn, TlsClient, connect_plaintext};

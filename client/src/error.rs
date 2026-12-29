@@ -6,7 +6,9 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
-use rin_core::{ShapingError, WebSocketError};
+use btls::error::ErrorStack;
+use rin_core::crypto::token::TokenError;
+use rin_core::{DiscoveryError, ShapingError, WebSocketError};
 
 use crate::config::CarrierKind;
 
@@ -33,6 +35,26 @@ pub enum ClientError {
     ImplicitDefaultRoute { route: String },
     WebSocket(WebSocketError),
     Shaping(ShapingError),
+    InsecureSecret { path: PathBuf },
+    SecretTooLarge { path: PathBuf },
+    InvalidToken(TokenError),
+    Runtime(io::Error),
+    Connect { host: String, error: io::Error },
+    TlsSetup(ErrorStack),
+    Tls(btls::ssl::Error),
+    TlsVersion,
+    Http(hyper::Error),
+    Http2(http2::Error),
+    DiscoveryTimeout,
+    DiscoveryStatus { status: u16 },
+    DiscoveryRedirect,
+    DiscoveryMediaType,
+    DiscoverySignatureMissing,
+    DiscoveryBody,
+    Discovery(DiscoveryError),
+    MalformedCache { path: PathBuf },
+    ProfileNotListed,
+    NoDiscoveredEndpoint { carrier: CarrierKind },
 }
 
 impl fmt::Display for ClientError {
@@ -97,6 +119,51 @@ impl fmt::Display for ClientError {
             ),
             Self::WebSocket(error) => write!(formatter, "invalid subprotocol: {error:?}"),
             Self::Shaping(error) => write!(formatter, "invalid profile: {error:?}"),
+            Self::InsecureSecret { path } => write!(
+                formatter,
+                "{} must be a regular file with no group or other access",
+                path.display()
+            ),
+            Self::SecretTooLarge { path } => {
+                write!(formatter, "{} is too large", path.display())
+            }
+            Self::InvalidToken(error) => write!(formatter, "invalid token: {error:?}"),
+            Self::Runtime(error) => write!(formatter, "cannot start the runtime: {error}"),
+            Self::Connect { host, error } => {
+                write!(formatter, "cannot connect to {host}: {error}")
+            }
+            Self::TlsSetup(error) => write!(formatter, "TLS setup failed: {error}"),
+            Self::Tls(error) => write!(formatter, "TLS handshake failed: {error}"),
+            Self::TlsVersion => formatter.write_str("server did not negotiate TLS 1.3"),
+            Self::Http(error) => write!(formatter, "HTTP failed: {error}"),
+            Self::Http2(error) => write!(formatter, "HTTP/2 failed: {error}"),
+            Self::DiscoveryTimeout => formatter.write_str("discovery timed out"),
+            Self::DiscoveryStatus { status } => {
+                write!(formatter, "discovery returned HTTP status {status}")
+            }
+            Self::DiscoveryRedirect => formatter.write_str("discovery redirect is not allowed"),
+            Self::DiscoveryMediaType => {
+                formatter.write_str("discovery response has the wrong media type")
+            }
+            Self::DiscoverySignatureMissing => {
+                formatter.write_str("discovery response needs exactly one signature")
+            }
+            Self::DiscoveryBody => formatter.write_str("discovery body is too large or truncated"),
+            Self::Discovery(DiscoveryError::IdentityMismatch) => formatter
+                .write_str("server identity does not match the pinned or cached identity key"),
+            Self::Discovery(DiscoveryError::Crypto(_)) => formatter.write_str(
+                "discovery signature does not verify with the pinned or cached identity key",
+            ),
+            Self::Discovery(error) => write!(formatter, "invalid discovery document: {error:?}"),
+            Self::MalformedCache { path } => {
+                write!(formatter, "malformed discovery cache {}", path.display())
+            }
+            Self::ProfileNotListed => {
+                formatter.write_str("discovery does not list the configured profile")
+            }
+            Self::NoDiscoveredEndpoint { carrier } => {
+                write!(formatter, "discovery has no endpoint for carrier {carrier}")
+            }
         }
     }
 }
@@ -104,7 +171,11 @@ impl fmt::Display for ClientError {
 impl std::error::Error for ClientError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io { error, .. } => Some(error),
+            Self::Io { error, .. } | Self::Connect { error, .. } => Some(error),
+            Self::TlsSetup(error) => Some(error),
+            Self::Tls(error) => Some(error),
+            Self::Http(error) => Some(error),
+            Self::Http2(error) => Some(error),
             Self::MalformedConfig(error) => Some(error),
             _ => None,
         }
@@ -126,5 +197,35 @@ impl From<WebSocketError> for ClientError {
 impl From<ShapingError> for ClientError {
     fn from(error: ShapingError) -> Self {
         Self::Shaping(error)
+    }
+}
+
+impl From<ErrorStack> for ClientError {
+    fn from(error: ErrorStack) -> Self {
+        Self::TlsSetup(error)
+    }
+}
+
+impl From<btls::ssl::Error> for ClientError {
+    fn from(error: btls::ssl::Error) -> Self {
+        Self::Tls(error)
+    }
+}
+
+impl From<hyper::Error> for ClientError {
+    fn from(error: hyper::Error) -> Self {
+        Self::Http(error)
+    }
+}
+
+impl From<DiscoveryError> for ClientError {
+    fn from(error: DiscoveryError) -> Self {
+        Self::Discovery(error)
+    }
+}
+
+impl From<http2::Error> for ClientError {
+    fn from(error: http2::Error) -> Self {
+        Self::Http2(error)
     }
 }

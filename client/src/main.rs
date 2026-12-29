@@ -8,9 +8,11 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
-use rin_client::{ClientError, Config};
+use rin_client::{ClientError, Config, TlsClient, load_credentials, resolve_trust};
+use tokio::runtime::Builder;
 
 const USAGE: &str = "usage: rin check <config.json>
+       rin resolve <config.json>
        rin --help
        rin --version";
 
@@ -26,13 +28,8 @@ fn main() -> ExitCode {
             println!("rin {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        [Some("check"), _] => match check(Path::new(&arguments[1])) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("rin: {error}");
-                ExitCode::FAILURE
-            }
-        },
+        [Some("check"), _] => report(check(Path::new(&arguments[1]))),
+        [Some("resolve"), _] => report(resolve(Path::new(&arguments[1]))),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
@@ -44,4 +41,39 @@ fn check(path: &Path) -> Result<(), ClientError> {
     Config::load(path)?;
     println!("configuration is valid");
     Ok(())
+}
+
+fn resolve(path: &Path) -> Result<(), ClientError> {
+    let config = Config::load(path)?;
+    load_credentials(&config.auth)?;
+    let tls = TlsClient::new(config.ca_file.as_deref())?;
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(ClientError::Runtime)?;
+    let trust = runtime.block_on(resolve_trust(&config, &tls))?;
+    println!(
+        "endpoint: {}{}",
+        trust.endpoint.origin(),
+        trust.endpoint.path()
+    );
+    println!(
+        "identity: {}",
+        if trust.document.is_some() {
+            "verified from discovery"
+        } else {
+            "pinned"
+        }
+    );
+    Ok(())
+}
+
+fn report(result: Result<(), ClientError>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("rin: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
