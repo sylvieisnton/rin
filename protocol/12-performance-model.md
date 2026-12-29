@@ -43,3 +43,29 @@ The following limit throughput and are outside the target:
 - Padding, timing, and cover-traffic modes, and carriers whose flow-control windows a camouflage profile fixes.
 - A session has one reliable carrier (section 1.2), so one TCP connection's congestion behaviour bounds it on long or lossy paths.
 
+## 12.3 Relay core allocation
+
+This section applies to the Linux relay. It changes no bytes on the wire.
+
+Workers
+- The relay runs one worker per CPU core available to its process, pinned to that core. Each worker has its own socket in an `SO_REUSEPORT` group for every listening address.
+- A carrier connection (one TCP or QUIC connection) is owned by one worker from acceptance to close, including its I/O and session state. Record protection MAY still use other cores (section 12.2).
+
+Allocation
+- The unit of balance is the carrier connection, not the client identity. Every accepted connection counts, whether or not it has authenticated.
+- A new connection goes to the worker that owns the fewest, and ties go to the lowest worker index. Every worker therefore receives one connection before any worker receives a second.
+- Live connections are never moved. After closes leave the workers uneven, new connections restore the balance.
+
+TCP
+- The relay accepts the connection, then hands the socket to the worker chosen by the rule above. The choice is made once per accepted connection, so incomplete TCP handshakes do not affect the counts.
+
+QUIC
+- An `SK_REUSEPORT` eBPF program selects the worker's socket for each datagram. A connection can change its source address, so the source address MUST NOT select the worker of an established connection.
+- The program looks up the destination connection ID in a bounded map of connection ID to worker. Connection IDs are random and do not encode the worker, so they reveal nothing about the relay and do not link a migrated connection (section 15). The relay adds each ID it issues before sending it, and removes it when the ID is retired or the connection closes.
+- For an Initial packet with an unknown ID, the program chooses a worker by the allocation rule and records the choice, so that every packet of the first flight reaches the same worker.
+- Such a choice counts against the worker until the connection closes. If the client's address is not validated within a fixed time, the choice and its count are released, so spoofed packets cannot skew the balance permanently (section 14).
+- A packet with a short header and an unknown ID creates no state.
+
+Failure
+- If the program cannot be loaded or attached while a QUIC listener is configured, the relay fails to start. It does not fall back to the kernel's address hash.
+
