@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use super::ShapingError;
 use super::padding::{Sampler, exponential_delay};
+use super::{ShapingError, shaping_model};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimingMode {
@@ -40,7 +40,7 @@ pub struct TimingModel {
     mode: TimingMode,
     max_delay_ms: u16,
     sampler: Sampler,
-    coalesce_window_open: bool,
+    next_gap: Option<Duration>,
 }
 
 impl TimingModel {
@@ -52,7 +52,7 @@ impl TimingModel {
             mode,
             max_delay_ms,
             sampler: Sampler::new(seed),
-            coalesce_window_open: false,
+            next_gap: None,
         })
     }
 
@@ -61,33 +61,30 @@ impl TimingModel {
     }
 
     pub fn next_delay(&mut self) -> Duration {
+        if let Some(gap) = self.next_gap {
+            return gap;
+        }
         let maximum_delay_ms = u64::from(self.max_delay_ms);
-        match self.mode {
+        let gap = match self.mode {
             TimingMode::None => Duration::ZERO,
-            TimingMode::Coalesce => {
-                if self.coalesce_window_open {
-                    Duration::ZERO
-                } else {
-                    self.coalesce_window_open = true;
-                    Duration::from_millis(maximum_delay_ms)
-                }
-            }
+            TimingMode::Coalesce => Duration::from_millis(maximum_delay_ms),
             TimingMode::Jitter => Duration::from_millis(self.sampler.below(maximum_delay_ms + 1)),
             TimingMode::Imitate => exponential_delay(
                 &mut self.sampler,
                 maximum_delay_ms,
                 maximum_delay_ms as f64 / 4.0,
             ),
-            TimingMode::Shape => exponential_delay(
-                &mut self.sampler,
-                maximum_delay_ms,
-                maximum_delay_ms as f64 / 3.0,
-            ),
-        }
+            TimingMode::Shape => shaping_model::gap(&mut self.sampler, self.max_delay_ms),
+        };
+        self.next_gap = Some(gap);
+        gap
     }
 
     pub fn note_sent(&mut self) {
-        self.coalesce_window_open = false;
+        if self.mode == TimingMode::Shape {
+            self.next_delay();
+        }
+        self.next_gap = None;
     }
 }
 

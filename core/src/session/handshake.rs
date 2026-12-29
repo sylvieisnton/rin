@@ -2,6 +2,9 @@ use std::time::Instant;
 
 use super::ClientAuth;
 use crate::auth::{RetryPolicy, ServerAuthConfig};
+use crate::camouflage::{
+    PaddingMode, ProfileId, ProfilePolicy, ShapingError, TimingMode, select_profile,
+};
 use crate::crypto::retry::issue_retry_cookie;
 use crate::crypto::{
     auth_key, derive_traffic_secrets, ed25519_public, ed25519_sign, ed25519_verify,
@@ -12,7 +15,7 @@ use crate::error::ErrorCode;
 use crate::frame::frames;
 use crate::handshake::{AuthMethod, ClientHello, Retry, ServerHello};
 use crate::mux::{Mux, Role};
-use crate::params::SessionParams;
+use crate::params::{Profile, SessionParams, TYPE_PROFILE_SELECTED};
 use crate::record::{Record, RecordType};
 use crate::secure::{OpenedRecord, RecordCipher};
 use crate::varint;
@@ -20,6 +23,24 @@ use crate::varint;
 use super::{Session, SessionError, SessionEvent, SessionState, constant_time_eq, peer_mux_limits};
 
 impl Session {
+    pub(super) fn check_profile(
+        policy: Option<&ProfilePolicy>,
+        offered: &[Profile],
+        selected: u8,
+    ) -> Result<(), ShapingError> {
+        let required = policy.map_or(ProfileId::NONE, ProfilePolicy::profile);
+        let selected = select_profile(offered, selected, Some(required))?;
+        if let Some(policy) = policy
+            && ((policy.shaping().padding == PaddingMode::Shape)
+                != (selected.padding == PaddingMode::Shape)
+                || (policy.shaping().timing == TimingMode::Shape)
+                    != (selected.timing == TimingMode::Shape))
+        {
+            return Err(ShapingError::ProfilePolicyMismatch);
+        }
+        Ok(())
+    }
+
     pub fn retry(
         &mut self,
         fresh_nonce: [u8; 32],
@@ -149,14 +170,40 @@ impl Session {
 
         let server_eph = x25519_public(&server.server_eph_private);
         let mut local = SessionParams::parse(&server.params)?;
+        let profile = self
+            .profile_policy
+            .as_ref()
+            .map_or(ProfileId::NONE, ProfilePolicy::profile);
+        if peer.get(TYPE_PROFILE_SELECTED).is_some()
+            || local.profiles().is_some()
+            || (local.get(TYPE_PROFILE_SELECTED).is_some()
+                && local.profile_selected() != profile.get())
+            || Self::check_profile(
+                self.profile_policy.as_ref(),
+                peer.profiles().unwrap_or_default(),
+                profile.get(),
+            )
+            .is_err()
+        {
+            self.queue_server_hello(ErrorCode::UNSUPPORTED, [0; 32], &[])?;
+            self.state = SessionState::Closing;
+            events.push(SessionEvent::HandshakeFailed {
+                code: ErrorCode::UNSUPPORTED,
+            });
+            return Ok(());
+        }
         let mut selected = Vec::new();
-        let params = if local.feature_bits() & !peer.feature_bits() != 0 {
-            local.retain_features(peer.feature_bits());
-            local.encode(&mut selected)?;
-            &selected
-        } else {
-            &server.params
-        };
+        if profile != ProfileId::NONE {
+            local.set_profile_selected(profile.get());
+        }
+        let params =
+            if profile != ProfileId::NONE || local.feature_bits() & !peer.feature_bits() != 0 {
+                local.retain_features(peer.feature_bits());
+                local.encode(&mut selected)?;
+                &selected
+            } else {
+                &server.params
+            };
         let sh_body = self.queue_server_hello(ErrorCode::NONE, server_eph, params)?;
         let shared = x25519_shared(&server.server_eph_private, &client_eph)?;
         let transcript = transcript_hash(&self.ch_body, &sh_body);
@@ -170,6 +217,9 @@ impl Session {
         self.send_cipher = Some(RecordCipher::new(traffic.s2c)?);
         self.recv_cipher = Some(RecordCipher::new(traffic.c2s)?);
         self.configure_datagrams(&local, &peer)?;
+        if let Some(policy) = &self.profile_policy {
+            self.install_shaping(policy.shaping().clone(), local.max_record_size())?;
+        }
         let own_finished = verify_data(&traffic.s2c, &transcript)?;
         self.queue_protected(RecordType::FINISHED, &own_finished)?;
         self.state = SessionState::WaitFinished;
@@ -222,6 +272,13 @@ impl Session {
                 }
                 let peer = SessionParams::parse(hello.params)?;
                 let local = SessionParams::parse(&client.params)?;
+                self.reject_profile = peer.profiles().is_some()
+                    || Self::check_profile(
+                        self.profile_policy.as_ref(),
+                        local.profiles().unwrap_or_default(),
+                        peer.profile_selected(),
+                    )
+                    .is_err();
                 if peer.feature_bits() & !local.feature_bits() != 0 {
                     return Err(SessionError::UnofferedFeatures);
                 }
@@ -239,6 +296,11 @@ impl Session {
                 self.send_cipher = Some(RecordCipher::new(traffic.c2s)?);
                 self.recv_cipher = Some(RecordCipher::new(traffic.s2c)?);
                 self.configure_datagrams(&local, &peer)?;
+                if !self.reject_profile
+                    && let Some(policy) = &self.profile_policy
+                {
+                    self.install_shaping(policy.shaping().clone(), local.max_record_size())?;
+                }
                 self.state = SessionState::WaitFinished;
                 Ok(())
             }
@@ -280,6 +342,13 @@ impl Session {
                     self.queue_protected(RecordType::FINISHED, &own_finished)?;
                 }
                 self.state = SessionState::Established;
+                if self.reject_profile {
+                    self.close(ErrorCode::UNSUPPORTED, &[])?;
+                    events.push(SessionEvent::HandshakeFailed {
+                        code: ErrorCode::UNSUPPORTED,
+                    });
+                    return Ok(());
+                }
                 events.push(SessionEvent::HandshakeComplete);
                 Ok(())
             }

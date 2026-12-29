@@ -1,10 +1,16 @@
+mod carrier_shaping;
+mod cover;
 mod padding;
+mod profile;
 mod shaping_model;
 mod timing;
 
 use std::time::Duration;
 
+pub use carrier_shaping::CarrierShape;
+pub use cover::{CompletedCover, CoverPhase, CoverStep};
 pub use padding::{DEFAULT_BUCKETS, PaddingMode, RecordSizer, SizeBucket, pad_to};
+pub use profile::ProfilePolicy;
 pub use shaping_model::{DEFAULT_SHAPE_MODEL, ShapeModel};
 pub use timing::{CoverTraffic, TimingMode, TimingModel};
 
@@ -93,7 +99,7 @@ pub fn select_profile(
             selected,
         });
     }
-    if selected != 0 && !offered.iter().any(|entry| entry.id == selected) {
+    if !(offered.is_empty() && selected == 0) && !offered.iter().any(|entry| entry.id == selected) {
         return Err(ShapingError::ProfileNotOffered { id: selected });
     }
     let selected_offer = offered
@@ -172,9 +178,7 @@ impl ShapingConfig {
                 ms: self.max_delay_ms,
             });
         }
-        if matches!(self.padding, PaddingMode::Adaptive | PaddingMode::Shape)
-            && self.buckets.is_empty()
-        {
+        if self.padding == PaddingMode::Adaptive && self.buckets.is_empty() {
             return Err(ShapingError::EmptyBuckets);
         }
         Ok(())
@@ -218,6 +222,36 @@ impl Shaper {
 
     pub fn observe_received(&mut self, received_target_size: usize) {
         self.record_sizer.observe_received(received_target_size);
+        self.timing_model.note_sent();
+    }
+
+    #[cfg(feature = "crypto")]
+    pub(crate) const fn max_record_size(&self) -> usize {
+        self.record_sizer.limit()
+    }
+
+    #[cfg(feature = "crypto")]
+    pub(crate) fn data_frame_limit(&self) -> usize {
+        if self.record_sizer.mode() == PaddingMode::Shape {
+            self.max_record_size().min(shaping_model::MAX_SIZE)
+        } else {
+            self.max_record_size()
+        }
+    }
+
+    #[cfg(feature = "crypto")]
+    pub(crate) fn split_target(&self) -> usize {
+        self.record_sizer.split_target()
+    }
+
+    #[cfg(feature = "crypto")]
+    pub(crate) fn note_size(&mut self, size: usize) {
+        self.record_sizer.note_size(size);
+    }
+
+    #[cfg(feature = "crypto")]
+    pub(crate) const fn timing_mode(&self) -> TimingMode {
+        self.timing_model.mode()
     }
 
     pub fn pad(&mut self, plaintext: &mut Vec<u8>) -> Result<(), ShapingError> {
@@ -290,6 +324,11 @@ pub enum ShapingError {
     TargetTooSmall { target: usize, size: usize },
     ProfileNotOffered { id: u8 },
     ProfileRequired { required: u8, selected: u8 },
+    CarrierShape,
+    CoverMismatch,
+    CoverIncomplete,
+    ProfileDirection,
+    ProfilePolicyMismatch,
     InvalidPaddingHint { value: u8 },
     InvalidTimingHint { value: u8 },
     UnpaddableGap { bytes_to_fill: usize },

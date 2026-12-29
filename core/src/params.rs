@@ -206,6 +206,14 @@ impl<'a> Param<'a> {
                 out.push(u8::from(method.required));
             }
             Self::Profile(profiles) => {
+                let mut seen = [false; 256];
+                if profiles.iter().any(|profile| {
+                    profile.padding > 4
+                        || profile.timing > 4
+                        || std::mem::replace(&mut seen[usize::from(profile.id)], true)
+                }) {
+                    return Err(EncodeError::ValueTooLarge);
+                }
                 varint::encode_into(profiles.len() as u64, out)?;
                 for profile in profiles {
                     out.push(profile.id);
@@ -388,6 +396,19 @@ impl<'a> SessionParams<'a> {
         match self.get(TYPE_PROFILE_SELECTED) {
             Some(Param::ProfileSelected(id)) => *id,
             _ => DEFAULT_PROFILE_SELECTED,
+        }
+    }
+
+    #[cfg(feature = "crypto")]
+    pub(crate) fn set_profile_selected(&mut self, id: u8) {
+        if let Some(Param::ProfileSelected(selected)) = self
+            .entries
+            .iter_mut()
+            .find(|param| matches!(param, Param::ProfileSelected(_)))
+        {
+            *selected = id;
+        } else {
+            self.push(Param::ProfileSelected(id));
         }
     }
 
@@ -579,14 +600,21 @@ fn parse_profiles(value: &[u8]) -> Result<Vec<Profile>, ParamsError> {
     if reader.remaining() != expected {
         return Err(ParamsError::MalformedValue { ty: TYPE_PROFILE });
     }
+    if count > 256 {
+        return Err(ParamsError::MalformedValue { ty: TYPE_PROFILE });
+    }
     let mut profiles = Vec::with_capacity(count);
+    let mut seen = [false; 256];
     for _ in 0..count {
         let offered_profile = Profile {
             id: reader.read_u8()?,
             padding: reader.read_u8()?,
             timing: reader.read_u8()?,
         };
-        if offered_profile.padding > 4 || offered_profile.timing > 4 {
+        if offered_profile.padding > 4
+            || offered_profile.timing > 4
+            || std::mem::replace(&mut seen[usize::from(offered_profile.id)], true)
+        {
             return Err(ParamsError::MalformedValue { ty: TYPE_PROFILE });
         }
         profiles.push(offered_profile);

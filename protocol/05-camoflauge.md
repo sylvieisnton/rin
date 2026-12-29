@@ -36,7 +36,7 @@ This section targets censors that block by destination, protocol fingerprint, or
 | 2 | `h2-stream` | TLS/TCP or WebTransport | HTTP/2 CONNECT/POST stream |
 | 3 | `quic-webtransport` | WebTransport | HTTP/3 CONNECT, QUIC datagrams for IP/UDP |
 | 4 | `h3-websocket` | WebSocket over HTTP/3 | RFC 9220 extended CONNECT, `websocket` |
-| 5 | `video-dash` | WebSocket or WebTransport | Segment-like request/response bursts |
+| 5 | `video-dash` | HTTP/2 or HTTP/3 | Segment-like request/response bursts |
 | 6 | `doq` | TLS/TCP or QUIC stream | DNS-over-(D)TLS-like length-prefixed messages |
 | 7 | `mqtt-ws` | WebSocket over TLS | MQTT-like CONNECT/PUBLISH framing |
 | 8 | `rpc-json` | WebSocket over TLS | Request/response RPC with JSON envelopes |
@@ -66,7 +66,8 @@ PROFILE_SELECTED (0x10):
 
 Rules:
 - If the server does not return `PROFILE_SELECTED`, the selected profile is `none` (0).
-- A server MUST NOT select a profile the client did not offer, and MUST NOT select one it cannot enforce.
+- A server MUST NOT select a profile the client did not offer, and MUST NOT select one it cannot enforce. A nonzero selection MUST match the completed carrier cover exchange.
+- Each profile ID MUST occur at most once in a `PROFILE` list. `PROFILE` is client-only and `PROFILE_SELECTED` is server-only.
 - Both `PROFILE` and `PROFILE_SELECTED` are inside the authenticated handshake transcript, so the selection is protected against tampering.
 - If the client requires a profile, such as `video-dash` only, and the server selects none or a different one, the client closes the session with `UNSUPPORTED` before sending application data.
 - The cover phase (section 5.5) happens before `CLIENT_HELLO` and before this negotiation. The cover shape comes from the client's configured profile list, and the server accepts or rejects it at the carrier level.
@@ -94,7 +95,7 @@ For profiles that imitate an existing protocol, the session starts with a cover 
 - `mqtt-ws`
     - An MQTT 5 CONNECT/CONNACK exchange followed by PUBLISH packets with plausible topics and QoS fields. Rin records are PUBLISH payloads. The server runs a minimal MQTT-shaped endpoint for unauthenticated clients.
 - `rpc-json`
-    - HTTP POST requests with JSON envelopes (`{"id":...,"method":...,"params":...}`) and JSON responses. Rin records are base64-encoded values of a configured field, sized according to the JSON padding model.
+    - An HTTP/1.1 WebSocket upgrade is followed by a request and response using JSON envelopes (`{"id":...,"method":...,"params":...}`). Rin records are base64-encoded values of a configured field, sized according to the JSON padding model.
 - `stun-turn` (experimental)
     - STUN binding and TURN-style allocate and create-permission exchanges over UDP, TCP, or TLS. Rin records ride in DATA indications after a shaped allocation. Marked experimental because middleboxes treat TURN differently from web traffic.
 - `smtp-submit`
@@ -103,6 +104,8 @@ For profiles that imitate an existing protocol, the session starts with a cover 
 Every cover MUST be internally consistent. If a profile claims a protocol, server responses to unauthenticated or probing clients MUST be valid for that protocol, such as a real `404`, SMTP `5xx`, or DNS `FORMERR`, never a Rin error.
 
 For active probing resistance, the server MUST require the exact cover exchange (valid TLS, valid HTTP, plausible path and headers) before speaking Rin. A probe that fails the cover gets a normal cover-protocol response such as a `404` or `200` page, never a Rin error. The server MAY require a per-profile pre-shared path secret or token before upgrading.
+
+The `rin-core` cover gate consumes ordered milestones from the carrier. A milestone means that the carrier has already validated the corresponding protocol exchange, including any status, required headers, and message contents. The gate checks the configured server name, path, header sequence, and subprotocol where applicable; it is not a TLS, HTTP, or application protocol parser. Its experimental `stun-turn` gate supports the TLS variant only.
 
 ## 5.6 Record padding and sizing
 
@@ -163,7 +166,7 @@ shape_seed = HMAC-SHA256(HKDF-Expand(S[0], "shape", 32), varint(flow_or_stream_i
 ```
 
 - Because the seed comes from the session secret, it is unpredictable to an observer and identical at both endpoints.
-- Each direction shapes independently. A direction's model state advances on every record it sends and receives, keeping both ends in sync without extra wire fields.
+- Each direction shapes independently. The reliable session uses stream ID 0 and advances its model on each application record, including padding-only records, but not on handshake or key-update records. Both endpoints use the same configured model parameters, with the receiver's advertised limit bounding each direction.
 - If a peer cannot run the selected model, it MUST reject the profile at negotiation instead of falling back to weaker padding.
 
 ### 5.9.2 Size shaping
@@ -173,7 +176,7 @@ For each outgoing record, the model samples a target size from the cover protoco
 - Split when the data exceeds the target, respecting `max_record_size`.
 - Every record stays within `max_record_size` and carries at least one byte of real data unless it is deliberate cover traffic.
 
-A default model imitates TLS application-data records, with a bimodal distribution around 1400-1500 bytes for bulk traffic and small records for interactive traffic.
+The default `rin-shape` version 1 is a fixed estimator, not a fitted profile. Separate size and timing samplers add `0x73` and `0x74`, respectively, to every seed byte modulo 256. Each sampler reads big-endian `u64` draws from consecutive `SHA256(seed || be64(counter))` blocks, starting at counter 0. For a size draw `x`, choose `1400 + ((x >> 2) % 101)` when `(x & 3)` is less than 3 after a plaintext of at least 1000 bytes, or less than 1 otherwise. On other draws, index `[64, 128, 256, 512]` with `(x >> 2) & 3`. The previous plaintext length starts at zero.
 
 ### 5.9.3 Timing shaping
 
@@ -183,9 +186,11 @@ The timing model samples the gap to the next record from a fitted distribution, 
 - If data arrives after the scheduled time, it is sent immediately and the model resamples.
 - Timestamps are never placed on the wire. Only the resulting spacing is observable.
 
+For `rin-shape` version 1, a timing draw indexes `[0, 1, 2, 4, 8, 16, 32, 64]` modulo 8 and scales the chosen value by `max_delay_ms / 64`, rounding down after multiplication. A caller driving `rin-core` retries a paced transmit when `Session::next_send_delay` reaches zero.
+
 ### 5.9.4 Cover traffic
 
-When the model expects a record and the application has nothing to send, the sender emits a PADDING-only record or cover frame so the size and timing sequence continues. Cover traffic is bounded by `max_cover_rate` bytes per second and `cover_budget` total bytes. When the budget runs out, the session degrades to unshaped behavior instead of failing.
+When cover is due and the application has nothing to send, the sender may emit a PADDING-only record or cover frame so the size and timing sequence continues. Cover traffic is bounded by `max_cover_rate` bytes per second and `cover_budget` total bytes. When the budget runs out, cover traffic stops without failing the session; real records continue using the negotiated policy.
 
 ### 5.9.5 Receiver behavior
 

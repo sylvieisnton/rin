@@ -48,7 +48,10 @@ impl Session {
                     stream_id: Some(stream_id),
                 }));
             }
-            let take = payload.len().min(capacity as usize);
+            let take = payload.len().min(capacity as usize).min(super::data_budget(
+                stream_id.value(),
+                self.data_frame_budget(),
+            ));
             let chunk = &payload[..take];
             let last = take == payload.len();
             self.mux_mut()?.send_data(stream_id, chunk, fin && last)?;

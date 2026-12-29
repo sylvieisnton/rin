@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::varint;
 
-use super::ShapingError;
+use super::{ShapingError, shaping_model};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaddingMode {
@@ -80,14 +80,11 @@ impl RecordSizer {
         if !(64..=4096).contains(&quantum) || u32::from(quantum) > max_record_size {
             return Err(ShapingError::InvalidQuantum { size: quantum });
         }
-        if matches!(mode, PaddingMode::Adaptive | PaddingMode::Shape)
-            && (buckets.is_empty() || seed.is_none())
-        {
-            return Err(if buckets.is_empty() {
-                ShapingError::EmptyBuckets
-            } else {
-                ShapingError::MissingSeed
-            });
+        if mode == PaddingMode::Adaptive && buckets.is_empty() {
+            return Err(ShapingError::EmptyBuckets);
+        }
+        if matches!(mode, PaddingMode::Adaptive | PaddingMode::Shape) && seed.is_none() {
+            return Err(ShapingError::MissingSeed);
         }
         Ok(Self {
             mode,
@@ -143,8 +140,7 @@ impl RecordSizer {
                 }
             }
             PaddingMode::None => data_len,
-            PaddingMode::Shape => self
-                .sample_shape_target_size()
+            PaddingMode::Shape => shaping_model::size(&mut self.sampler, self.last_target_size)
                 .max(data_len)
                 .min(maximum_record_size),
         };
@@ -159,7 +155,7 @@ impl RecordSizer {
                 let _ = self.sample_bucket();
             }
             PaddingMode::Shape => {
-                let _ = self.sample_shape_target_size();
+                shaping_model::size(&mut self.sampler, self.last_target_size);
             }
             PaddingMode::Exact | PaddingMode::Bounded | PaddingMode::None => {}
         }
@@ -171,17 +167,23 @@ impl RecordSizer {
         pad_to(plaintext, target)
     }
 
-    fn sample_shape_target_size(&mut self) -> usize {
-        if self.last_target_size >= 1_000 {
-            1400 + self.sampler.below(101) as usize
+    #[cfg(feature = "crypto")]
+    pub(super) const fn limit(&self) -> usize {
+        self.max_record_size as usize
+    }
+
+    #[cfg(feature = "crypto")]
+    pub(super) fn split_target(&self) -> usize {
+        if self.mode == PaddingMode::Shape {
+            shaping_model::size(&mut self.sampler.clone(), self.last_target_size).min(self.limit())
         } else {
-            match self.sampler.below(4) {
-                0 => 64,
-                1 => 128,
-                2 => 256,
-                _ => 512,
-            }
+            self.limit()
         }
+    }
+
+    #[cfg(feature = "crypto")]
+    pub(super) fn note_size(&mut self, size: usize) {
+        self.last_target_size = size;
     }
 
     fn sample_bucket(&mut self) -> u32 {

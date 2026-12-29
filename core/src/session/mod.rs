@@ -1,13 +1,16 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use crate::camouflage::{Shaper, ShapingConfig, TrafficDirection, pad_to, shape_seed};
+use crate::camouflage::{
+    PaddingMode, ProfileId, ProfilePolicy, Shaper, ShapingConfig, ShapingError, TimingMode,
+    TrafficDirection, pad_to, shape_seed,
+};
 use crate::crypto::TrafficSecrets;
-use crate::frame::Frame;
+use crate::frame::{Frame, frames};
 use crate::mux::{Mux, MuxLimits, Role};
-use crate::params::SessionParams;
+use crate::params::{SessionParams, TYPE_PROFILE_SELECTED};
 use crate::record::{RecordType, records};
-use crate::secure::RecordCipher;
+use crate::secure::{AEAD_TAG_SIZE, RecordCipher};
 use crate::varint;
 
 use self::datagram::Datagrams;
@@ -57,6 +60,10 @@ pub struct Session {
     send_max_record_size: usize,
     shaper: Option<Shaper>,
     recv_shaper: Option<Shaper>,
+    send_deadline: Option<Instant>,
+    last_application: Option<Instant>,
+    profile_policy: Option<ProfilePolicy>,
+    reject_profile: bool,
     close_queued: bool,
     idle_timeout: Duration,
     last_activity: Instant,
@@ -64,6 +71,32 @@ pub struct Session {
 
 impl Session {
     pub fn new_client(config: ClientConfig) -> Result<Self, SessionError> {
+        Self::client_with_policy(config, None)
+    }
+
+    pub fn new_profiled_client(
+        config: ClientConfig,
+        policy: ProfilePolicy,
+    ) -> Result<Self, SessionError> {
+        Self::client_with_policy(config, Some(policy))
+    }
+
+    fn client_with_policy(
+        config: ClientConfig,
+        policy: Option<ProfilePolicy>,
+    ) -> Result<Self, SessionError> {
+        let params = SessionParams::parse(&config.params)?;
+        let offered = params.profiles().unwrap_or_default();
+        let profile = policy
+            .as_ref()
+            .map_or(ProfileId::NONE, ProfilePolicy::profile);
+        if params.get(TYPE_PROFILE_SELECTED).is_some() {
+            return Err(ShapingError::ProfileDirection.into());
+        }
+        if offered.iter().any(|entry| entry.id != profile.get()) {
+            return Err(ShapingError::ProfilePolicyMismatch.into());
+        }
+        Self::check_profile(policy.as_ref(), offered, profile.get())?;
         let idle_timeout = Duration::from_millis(u64::from(config.idle_timeout_ms));
         let mut session = Self {
             role: Role::Client,
@@ -85,6 +118,10 @@ impl Session {
             send_max_record_size: 16_384,
             shaper: None,
             recv_shaper: None,
+            send_deadline: None,
+            last_application: None,
+            profile_policy: policy,
+            reject_profile: false,
             close_queued: false,
             idle_timeout,
             last_activity: Instant::now(),
@@ -94,6 +131,26 @@ impl Session {
     }
 
     pub fn new_server(config: ServerConfig) -> Self {
+        Self::server_with_policy(config, None)
+    }
+
+    pub fn new_profiled_server(
+        config: ServerConfig,
+        policy: ProfilePolicy,
+    ) -> Result<Self, SessionError> {
+        let params = SessionParams::parse(&config.params)?;
+        if params.profiles().is_some() {
+            return Err(ShapingError::ProfileDirection.into());
+        }
+        if params.get(TYPE_PROFILE_SELECTED).is_some()
+            && params.profile_selected() != policy.profile().get()
+        {
+            return Err(ShapingError::ProfilePolicyMismatch.into());
+        }
+        Ok(Self::server_with_policy(config, Some(policy)))
+    }
+
+    fn server_with_policy(config: ServerConfig, policy: Option<ProfilePolicy>) -> Self {
         let idle_timeout = Duration::from_millis(u64::from(config.idle_timeout_ms));
         Self {
             role: Role::Server,
@@ -115,6 +172,10 @@ impl Session {
             send_max_record_size: 16_384,
             shaper: None,
             recv_shaper: None,
+            send_deadline: None,
+            last_application: None,
+            profile_policy: policy,
+            reject_profile: false,
             close_queued: false,
             idle_timeout,
             last_activity: Instant::now(),
@@ -148,9 +209,25 @@ impl Session {
         now >= self.idle_deadline()
     }
 
-    pub fn enable_shaping(
+    pub fn enable_shaping(&mut self, shaping_config: ShapingConfig) -> Result<(), SessionError> {
+        if !self.is_established()
+            || self.shaper.is_some()
+            || self.profile_policy.is_some()
+            || !self.pending_frames.is_empty()
+            || !self.outbound.is_empty()
+            || shaping_config.profile != ProfileId::NONE
+            || shaping_config.padding == PaddingMode::Shape
+            || shaping_config.timing == TimingMode::Shape
+        {
+            return Err(ShapingError::ProfilePolicyMismatch.into());
+        }
+        self.install_shaping(shaping_config, self.send_max_record_size as u32)
+    }
+
+    fn install_shaping(
         &mut self,
         mut shaping_config: ShapingConfig,
+        receive_limit: u32,
     ) -> Result<(), SessionError> {
         let traffic_secrets = self
             .traffic
@@ -171,25 +248,57 @@ impl Session {
         };
         let send_seed = shape_seed(send_secret, 0, send_direction)?;
         let recv_seed = shape_seed(recv_secret, 0, recv_direction)?;
+        let mut receive_config = shaping_config.clone();
+        receive_config.max_record_size = receive_config.max_record_size.min(receive_limit);
+        receive_config.quantum =
+            u32::from(receive_config.quantum).min(receive_config.max_record_size) as u16;
         shaping_config.max_record_size = shaping_config
             .max_record_size
             .min(u32::try_from(self.send_max_record_size).unwrap_or(u32::MAX));
-        self.shaper = Some(Shaper::new(shaping_config.clone(), send_seed)?);
-        self.recv_shaper = Some(Shaper::new(shaping_config, recv_seed)?);
+        shaping_config.quantum =
+            u32::from(shaping_config.quantum).min(shaping_config.max_record_size) as u16;
+        let send = Shaper::new(shaping_config, send_seed)?;
+        let receive = Shaper::new(receive_config, recv_seed)?;
+        self.shaper = Some(send);
+        self.recv_shaper = Some(receive);
         Ok(())
     }
 
+    pub fn selected_profile(&self) -> Option<ProfileId> {
+        self.is_established().then(|| {
+            self.profile_policy
+                .as_ref()
+                .map_or(ProfileId::NONE, ProfilePolicy::profile)
+        })
+    }
+
     pub fn next_send_delay(&mut self) -> Option<Duration> {
-        let send_shaper = self.shaper.as_mut()?;
-        if self.close_queued
-            || !matches!(
-                self.state,
-                SessionState::Established | SessionState::Draining
-            )
-        {
+        if self.is_closed() {
+            return None;
+        }
+        let next_is_application = self.outbound.front().map_or_else(
+            || !self.pending_frames.is_empty(),
+            |record| record.first() == Some(&RecordType::APPLICATION.to_u8()),
+        );
+        if self.outbound.is_empty() && self.pending_frames.is_empty() {
+            return None;
+        }
+        if self.close_queued || !self.is_established() || !next_is_application {
             return Some(Duration::ZERO);
         }
-        Some(send_shaper.next_delay())
+        let now = Instant::now();
+        let Some(shaper) = self.shaper.as_mut() else {
+            return Some(Duration::ZERO);
+        };
+        let start = if shaper.timing_mode() == TimingMode::Shape {
+            self.last_application.unwrap_or(now)
+        } else {
+            now
+        };
+        let deadline = self
+            .send_deadline
+            .get_or_insert_with(|| start + shaper.next_delay());
+        Some(deadline.saturating_duration_since(now))
     }
 
     pub fn cover_traffic(&mut self, now_ms: u64, idle: bool) -> Result<bool, SessionError> {
@@ -199,13 +308,23 @@ impl Session {
         ) {
             return Ok(false);
         }
+        if !self.pending_frames.is_empty() || !self.outbound.is_empty() {
+            return Ok(false);
+        }
         let Some(shaper) = self.shaper.as_mut() else {
             return Ok(false);
         };
         if !shaper.cover_due(now_ms, idle) {
             return Ok(false);
         }
-        let target = shaper.target_size(0)?.max(4);
+        let mut candidate = shaper.clone();
+        let target = candidate.target_size(0)?.max(4);
+        let body_size = target + AEAD_TAG_SIZE;
+        let wire_size = 1 + varint::encoded_len(body_size as u64) + body_size;
+        if !candidate.charge_cover(now_ms, wire_size) {
+            return Ok(false);
+        }
+        candidate.note_size(target);
         let mut plaintext = Vec::new();
         pad_to(&mut plaintext, target)?;
         let mut record = Vec::new();
@@ -213,18 +332,24 @@ impl Session {
             .as_mut()
             .ok_or(SessionError::WrongState { state: self.state })?
             .encrypt(RecordType::APPLICATION, &plaintext, &mut record)?;
-        if !shaper.charge_cover(now_ms, record.len()) {
-            return Ok(false);
-        }
+        *shaper = candidate;
         self.outbound.push_back(record);
         self.touch();
         Ok(true)
     }
 
     pub fn poll_transmit(&mut self) -> Result<Option<Vec<u8>>, SessionError> {
-        self.flush_frames()?;
+        if self.is_closed() {
+            return Ok(None);
+        }
         if let Some(datagrams) = &mut self.datagrams {
             datagrams.expire_previous(Instant::now());
+        }
+        if self.next_send_delay().is_some_and(|delay| !delay.is_zero()) {
+            return Ok(None);
+        }
+        if self.outbound.is_empty() {
+            self.flush_one_record()?;
         }
         if let Some(record) = self.outbound.pop_front() {
             if record.first() == Some(&RecordType::KEY_UPDATE.to_u8())
@@ -233,8 +358,12 @@ impl Session {
                 datagrams.note_transmitted_update();
             }
             self.touch();
-            if let Some(send_shaper) = self.shaper.as_mut() {
-                send_shaper.note_sent();
+            if record.first() == Some(&RecordType::APPLICATION.to_u8()) {
+                self.last_application = Some(self.last_activity);
+                self.send_deadline = None;
+                if let Some(send_shaper) = self.shaper.as_mut() {
+                    send_shaper.note_sent();
+                }
             }
             return Ok(Some(record));
         }
@@ -280,53 +409,100 @@ impl Session {
     }
 
     fn queue_frame(&mut self, frame: Frame<'_>) -> Result<(), SessionError> {
-        if matches!(frame, Frame::ConnectionClose { .. }) {
-            self.close_queued = true;
+        if !self.is_established() {
+            return Err(SessionError::WrongState { state: self.state });
         }
         let mut encoded = Vec::new();
         frame.encode(&mut encoded)?;
+        let budget = self.frame_budget();
+        if encoded.len() > budget {
+            return Err(SessionError::FrameTooLarge {
+                size: encoded.len(),
+                limit: budget,
+            });
+        }
+        if matches!(frame, Frame::ConnectionClose { .. }) {
+            self.close_queued = true;
+        }
         self.pending_frames.push_back(encoded);
         Ok(())
     }
 
+    fn frame_budget(&self) -> usize {
+        self.shaper
+            .as_ref()
+            .map_or(self.send_max_record_size, Shaper::max_record_size)
+    }
+
+    fn data_frame_budget(&self) -> usize {
+        self.shaper
+            .as_ref()
+            .map_or(self.send_max_record_size, Shaper::data_frame_limit)
+    }
+
     fn flush_frames(&mut self) -> Result<(), SessionError> {
-        if self.pending_frames.is_empty() {
-            return Ok(());
+        while !self.pending_frames.is_empty() {
+            self.flush_one_record()?;
         }
-        let cipher = self
-            .send_cipher
-            .as_mut()
-            .ok_or(SessionError::WrongState { state: self.state })?;
-        let budget = self.send_max_record_size;
-        loop {
-            let mut plaintext = Vec::new();
-            while let Some(frame) = self.pending_frames.front() {
-                if plaintext.len() + frame.len() > budget {
-                    if plaintext.is_empty() {
-                        return Err(SessionError::FrameTooLarge {
-                            size: frame.len(),
-                            limit: budget,
-                        });
+        Ok(())
+    }
+
+    fn flush_one_record(&mut self) -> Result<(), SessionError> {
+        let budget = self.frame_budget();
+        let target = self.shaper.as_ref().map_or(budget, Shaper::split_target);
+        let mut plaintext = Vec::new();
+        while let Some(frame) = self.pending_frames.front() {
+            let remaining = target.saturating_sub(plaintext.len());
+            if frame.len() <= remaining {
+                plaintext.extend_from_slice(frame);
+                self.pending_frames.pop_front();
+                continue;
+            }
+            if let Some(Frame::Data {
+                stream_id,
+                fin,
+                payload,
+            }) = frames(frame).next().transpose()?
+            {
+                let take = data_budget(stream_id, remaining);
+                if take != 0 && take < payload.len() {
+                    Frame::Data {
+                        stream_id,
+                        fin: false,
+                        payload: &payload[..take],
                     }
+                    .encode(&mut plaintext)?;
+                    let mut tail = Vec::new();
+                    Frame::Data {
+                        stream_id,
+                        fin,
+                        payload: &payload[take..],
+                    }
+                    .encode(&mut tail)?;
+                    self.pending_frames.pop_front();
+                    self.pending_frames.push_front(tail);
                     break;
                 }
+            }
+            if plaintext.is_empty() {
                 plaintext.extend_from_slice(frame);
                 self.pending_frames.pop_front();
             }
-            if plaintext.is_empty() {
-                break;
-            }
+            break;
+        }
+        if !plaintext.is_empty() {
             if let Some(shaper) = self.shaper.as_mut() {
                 shaper.pad(&mut plaintext)?;
             }
-            let mut record = Vec::new();
-            cipher.encrypt(RecordType::APPLICATION, &plaintext, &mut record)?;
-            self.outbound.push_back(record);
+            self.queue_protected(RecordType::APPLICATION, &plaintext)?;
         }
         Ok(())
     }
 
     fn mux_mut(&mut self) -> Result<&mut Mux, SessionError> {
+        if !self.is_established() {
+            return Err(SessionError::WrongState { state: self.state });
+        }
         self.mux
             .as_mut()
             .ok_or(SessionError::WrongState { state: self.state })
@@ -335,6 +511,15 @@ impl Session {
     fn touch(&mut self) {
         self.last_activity = Instant::now();
     }
+}
+
+fn data_budget(stream_id: u64, frame_budget: usize) -> usize {
+    let available = frame_budget.saturating_sub(2 + varint::encoded_len(stream_id));
+    [1, 2, 4, 8]
+        .into_iter()
+        .filter_map(|width| available.checked_sub(width))
+        .find(|&length| length + varint::encoded_len(length as u64) <= available)
+        .unwrap_or(0)
 }
 
 fn peer_mux_limits(params: &SessionParams<'_>) -> MuxLimits {

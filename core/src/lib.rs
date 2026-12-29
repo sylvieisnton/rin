@@ -29,9 +29,10 @@ pub use auth::{RetryPolicy, ServerAuthConfig, ServerAuthError, VerifiedClient};
 #[cfg(feature = "crypto")]
 pub use camouflage::shape_seed;
 pub use camouflage::{
-    CoverTraffic, DEFAULT_BUCKETS, DEFAULT_SHAPE_MODEL, PaddingMode, ProfileId, ProfileInfo,
-    RecordSizer, SelectedProfile, ShapeModel, Shaper, ShapingConfig, ShapingError, SizeBucket,
-    TimingMode, TimingModel, TrafficDirection, pad_to, profile_info, select_profile,
+    CarrierShape, CompletedCover, CoverPhase, CoverStep, CoverTraffic, DEFAULT_BUCKETS,
+    DEFAULT_SHAPE_MODEL, PaddingMode, ProfileId, ProfileInfo, ProfilePolicy, RecordSizer,
+    SelectedProfile, ShapeModel, Shaper, ShapingConfig, ShapingError, SizeBucket, TimingMode,
+    TimingModel, TrafficDirection, pad_to, profile_info, select_profile,
 };
 pub use carrier::{
     Carrier, CarrierClass, CarrierError, DEFAULT_SUBPROTOCOL, MAX_RECORD_HEADER_SIZE,
