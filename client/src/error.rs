@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use btls::error::ErrorStack;
 use rin_core::crypto::token::TokenError;
-use rin_core::{DiscoveryError, ShapingError, WebSocketError};
+use rin_core::{CarrierError, DiscoveryError, ShapingError, WebSocketError};
 
 use crate::config::CarrierKind;
 
@@ -55,6 +55,18 @@ pub enum ClientError {
     MalformedCache { path: PathBuf },
     ProfileNotListed,
     NoDiscoveredEndpoint { carrier: CarrierKind },
+    UnsupportedCarrier { carrier: CarrierKind },
+    Carrier(CarrierError),
+    Transport(io::Error),
+    CarrierClosed,
+    CarrierTimeout,
+    ReservedHeader { name: String },
+    InvalidRequest,
+    InvalidUpgrade,
+    UpgradeRejected { status: u16 },
+    WebSocketFrame,
+    Http2Unavailable,
+    TunnelRejected { status: u16 },
 }
 
 impl fmt::Display for ClientError {
@@ -164,6 +176,29 @@ impl fmt::Display for ClientError {
             Self::NoDiscoveredEndpoint { carrier } => {
                 write!(formatter, "discovery has no endpoint for carrier {carrier}")
             }
+            Self::UnsupportedCarrier { carrier } => {
+                write!(formatter, "carrier {carrier} is not implemented")
+            }
+            Self::Carrier(error) => write!(formatter, "carrier framing failed: {error:?}"),
+            Self::Transport(error) => write!(formatter, "connection failed: {error}"),
+            Self::CarrierClosed => formatter.write_str("carrier closed unexpectedly"),
+            Self::CarrierTimeout => formatter.write_str("carrier timed out"),
+            Self::ReservedHeader { name } => {
+                write!(formatter, "header {name:?} cannot be configured")
+            }
+            Self::InvalidRequest => formatter.write_str("cannot build the carrier request"),
+            Self::InvalidUpgrade => formatter.write_str("invalid WebSocket upgrade response"),
+            Self::UpgradeRejected { status } => {
+                write!(formatter, "WebSocket upgrade returned HTTP status {status}")
+            }
+            Self::WebSocketFrame => formatter.write_str("invalid WebSocket frame"),
+            Self::Http2Unavailable => formatter.write_str("server did not negotiate HTTP/2"),
+            Self::TunnelRejected { status } => {
+                write!(
+                    formatter,
+                    "tunnel request was rejected with HTTP status {status}"
+                )
+            }
         }
     }
 }
@@ -172,6 +207,7 @@ impl std::error::Error for ClientError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { error, .. } | Self::Connect { error, .. } => Some(error),
+            Self::Transport(error) => Some(error),
             Self::TlsSetup(error) => Some(error),
             Self::Tls(error) => Some(error),
             Self::Http(error) => Some(error),
@@ -227,5 +263,11 @@ impl From<DiscoveryError> for ClientError {
 impl From<http2::Error> for ClientError {
     fn from(error: http2::Error) -> Self {
         Self::Http2(error)
+    }
+}
+
+impl From<CarrierError> for ClientError {
+    fn from(error: CarrierError) -> Self {
+        Self::Carrier(error)
     }
 }

@@ -14,7 +14,6 @@ use brotli_decompressor::Decompressor;
 use flate2::read::{GzDecoder, ZlibDecoder};
 use http_body_util::{BodyExt, Empty, Limited};
 use http2::RecvStream;
-use http2::frame::{PseudoId, PseudoOrder, StreamDependency, StreamId};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{CONTENT_ENCODING, CONTENT_TYPE, LOCATION};
 use hyper::{Request, Response, StatusCode};
@@ -28,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 use tokio_btls::SslStream;
 
-use crate::browser;
+use crate::carrier;
 use crate::config::{AuthConfig, CarrierKind, Config, Endpoint, Trust};
 use crate::error::ClientError;
 use crate::tls::{Alpn, TlsClient};
@@ -195,35 +194,14 @@ async fn get_http2(
     origin_url: &str,
     path: &str,
 ) -> Result<Response<Body>, ClientError> {
-    let pseudo_order = PseudoOrder::builder()
-        .push(PseudoId::Method)
-        .push(PseudoId::Authority)
-        .push(PseudoId::Scheme)
-        .push(PseudoId::Path)
-        .build();
-    let (sender, connection) = http2::client::Builder::new()
-        .header_table_size(browser::HTTP2_HEADER_TABLE_SIZE)
-        .enable_push(false)
-        .initial_window_size(browser::HTTP2_STREAM_WINDOW)
-        .initial_connection_window_size(browser::HTTP2_CONNECTION_WINDOW)
-        .max_header_list_size(browser::HTTP2_MAX_HEADER_LIST_SIZE)
-        .headers_pseudo_order(pseudo_order)
-        .headers_stream_dependency(StreamDependency::new(
-            StreamId::ZERO,
-            browser::HTTP2_FETCH_WEIGHT,
-            true,
-        ))
-        .handshake::<_, Bytes>(stream)
-        .await?;
-    tokio::spawn(connection);
+    let sender = carrier::http2::handshake(stream).await?;
 
-    let request = request_headers(origin_url)
+    let request = carrier::http2::fetch_headers(origin_url, false)
         .into_iter()
         .fold(
             Request::get(format!("{origin_url}{path}")),
             |request, (name, value)| request.header(name, value),
         )
-        .header("priority", browser::FETCH_PRIORITY)
         .body(())
         .map_err(|_| ClientError::DiscoveryRedirect)?;
     let (response, _) = sender.ready().await?.send_request(request, true)?;
@@ -242,8 +220,9 @@ async fn get_http1(
     tokio::spawn(connection);
 
     let authority = origin_url.trim_start_matches("https://");
-    let request = request_headers(origin_url)
+    let request = carrier::http2::fetch_headers(origin_url, false)
         .into_iter()
+        .filter(|(name, _)| name != "priority")
         .fold(
             Request::get(path)
                 .header("host", authority)
@@ -253,22 +232,6 @@ async fn get_http1(
         .body(Empty::<Bytes>::new())
         .map_err(|_| ClientError::DiscoveryRedirect)?;
     Ok(sender.send_request(request).await?.map(Body::Http1))
-}
-
-fn request_headers(origin_url: &str) -> [(&'static str, String); 11] {
-    [
-        ("sec-ch-ua-platform", browser::SEC_CH_UA_PLATFORM.to_owned()),
-        ("user-agent", browser::USER_AGENT.to_owned()),
-        ("sec-ch-ua", browser::SEC_CH_UA.to_owned()),
-        ("sec-ch-ua-mobile", browser::SEC_CH_UA_MOBILE.to_owned()),
-        ("accept", "*/*".to_owned()),
-        ("sec-fetch-site", "same-origin".to_owned()),
-        ("sec-fetch-mode", "cors".to_owned()),
-        ("sec-fetch-dest", "empty".to_owned()),
-        ("referer", format!("{origin_url}/")),
-        ("accept-encoding", browser::ACCEPT_ENCODING.to_owned()),
-        ("accept-language", browser::ACCEPT_LANGUAGE.to_owned()),
-    ]
 }
 
 async fn read_document(response: Response<Body>) -> Result<SignedDocument, ClientError> {
@@ -408,7 +371,7 @@ fn select_endpoint(
             Endpoint::parse(url)?
         }
     };
-    config.check_endpoint(&endpoint)?;
+    config.check_endpoint(&endpoint, subprotocol.as_deref())?;
     Ok((endpoint, subprotocol))
 }
 

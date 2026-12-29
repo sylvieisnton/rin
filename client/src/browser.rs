@@ -17,6 +17,7 @@ pub const SEC_CH_UA_MOBILE: &str = "?0";
 pub const SEC_CH_UA_PLATFORM: &str = "\"Linux\"";
 pub const ACCEPT_ENCODING: &str = "gzip, deflate, br, zstd";
 pub const ACCEPT_LANGUAGE: &str = "en-US,en;q=0.9";
+pub const WEBSOCKET_EXTENSIONS: &str = "permessage-deflate; client_max_window_bits";
 pub const FETCH_PRIORITY: &str = "u=1, i";
 
 pub const HTTP2_HEADER_TABLE_SIZE: u32 = 65_536;

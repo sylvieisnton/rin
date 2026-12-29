@@ -130,6 +130,19 @@ impl Endpoint {
         &self.path
     }
 
+    pub fn authority(&self) -> String {
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        if self.scheme.default_port() == Some(self.port) {
+            host
+        } else {
+            format!("{host}:{}", self.port)
+        }
+    }
+
     pub fn origin(&self) -> String {
         let scheme = match self.scheme {
             Scheme::Tcp => "tcp",
@@ -138,16 +151,7 @@ impl Endpoint {
             Scheme::Wss => "wss",
             Scheme::Https => "https",
         };
-        let host = if self.host.contains(':') {
-            format!("[{}]", self.host)
-        } else {
-            self.host.clone()
-        };
-        if self.scheme.default_port() == Some(self.port) {
-            format!("{scheme}://{host}")
-        } else {
-            format!("{scheme}://{host}:{}", self.port)
-        }
+        format!("{scheme}://{}", self.authority())
     }
 
     pub fn is_loopback(&self) -> bool {
@@ -322,7 +326,11 @@ impl Config {
             .map_or(ProfileId::NONE, |profile| profile.shaping.profile)
     }
 
-    pub fn check_endpoint(&self, endpoint: &Endpoint) -> Result<(), ClientError> {
+    pub fn check_endpoint(
+        &self,
+        endpoint: &Endpoint,
+        subprotocol: Option<&str>,
+    ) -> Result<(), ClientError> {
         if !self.carrier.accepts(endpoint.scheme) {
             return Err(ClientError::SchemeMismatch {
                 carrier: self.carrier,
@@ -346,7 +354,7 @@ impl Config {
                 profile.shaping.profile,
                 Some(&endpoint.path),
                 &endpoint.host,
-                self.subprotocol.as_deref(),
+                subprotocol,
                 &headers,
             )?;
         }
@@ -398,7 +406,7 @@ impl Config {
             return Err(ClientError::MissingTokenKeySource);
         }
         match &self.endpoint {
-            Some(endpoint) => self.check_endpoint(endpoint),
+            Some(endpoint) => self.check_endpoint(endpoint, self.subprotocol.as_deref()),
             None if self.trust.discovery().is_none() => Err(ClientError::MissingEndpoint),
             None => Ok(()),
         }

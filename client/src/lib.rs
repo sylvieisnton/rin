@@ -5,12 +5,14 @@
 #![deny(unsafe_code)]
 
 pub mod browser;
+pub mod carrier;
 pub mod config;
 pub mod credentials;
 pub mod discovery;
 pub mod error;
 pub mod tls;
 
+pub use carrier::{CLOSE_TIMEOUT, CarrierReceiver, CarrierSender, DIAL_TIMEOUT, Dialed, dial};
 pub use config::{
     AuthConfig, CarrierKind, Config, Endpoint, MAX_CONFIG_SIZE, ProfileSettings, Scheme, Trust,
     VpnConfig,

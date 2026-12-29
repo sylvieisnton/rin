@@ -78,7 +78,7 @@ For profiles that imitate an existing protocol, the session starts with a cover 
 
 - `https-ws`
     - The client opens a TLS connection to the server with SNI set to the configured server name and ALPN `http/1.1`.
-    - The client sends a valid HTTP/1.1 request for the configured path with ordinary headers (`Host`, `User-Agent`, `Accept`, `Upgrade: websocket`, `Connection: Upgrade`, a fresh `Sec-WebSocket-Key`, and `Sec-WebSocket-Version: 13`). The subprotocol offer is a plausible generic token (section 11.1), not `rin/1`.
+    - The client sends a valid HTTP/1.1 request for the configured path with ordinary headers (`Host`, `User-Agent`, `Upgrade: websocket`, `Connection: Upgrade`, a fresh `Sec-WebSocket-Key`, and `Sec-WebSocket-Version: 13`). The subprotocol offer is a plausible generic token (section 11.1), not `rin/1`.
     - The server answers `101 Switching Protocols` with the matching accept key and the selected subprotocol.
     - Only then does the client send its first Rin record.
     - A browser client SHOULD use a browser-consistent header set and MUST NOT claim a user agent it cannot plausibly be. Header order, casing, and OPTIONAL headers are configured per profile to match the claimed stack.
