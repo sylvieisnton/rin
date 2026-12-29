@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rin_server::{Config, Credentials, Grant, Publisher, Relay, ServerError, TlsServer};
 use tokio::runtime::Builder;
+use tokio::signal::unix::{SignalKind, signal};
 
 const USAGE: &str = "usage: rin-server check <config.json>
        rin-server run <config.json>
@@ -56,9 +57,21 @@ fn run(path: &Path) -> Result<(), ServerError> {
         .build()
         .map_err(ServerError::Runtime)?;
     runtime.block_on(async {
+        let mut interrupt = signal(SignalKind::interrupt()).map_err(ServerError::Runtime)?;
+        let mut terminate = signal(SignalKind::terminate()).map_err(ServerError::Runtime)?;
         let relay = Relay::bind(&config).await?;
         println!("listening on {}", relay.local_addr());
-        relay.serve().await;
+        if let Some(address) = relay.stream_addr() {
+            println!("listening for direct streams on {address}");
+        }
+        relay
+            .serve(async move {
+                tokio::select! {
+                    _ = interrupt.recv() => {}
+                    _ = terminate.recv() => {}
+                }
+            })
+            .await;
         Ok(())
     })
 }

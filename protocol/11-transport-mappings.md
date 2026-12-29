@@ -7,7 +7,7 @@
 - Messages
     - Binary messages only. Each binary message holds one Rin record, and text messages are invalid. The record header's `length` MUST equal the message length minus the header bytes. Maximum message size is enforced before allocation.
 - Origin and compression
-    - The server MUST check the `Origin` header against an allowlist for browser clients. Non-browser clients MAY omit `Origin` subject to policy. `permessage-deflate` and all other compression extensions MUST NOT be negotiated, since compressing before encryption can leak secrets. Version 1 uses no WebSocket extension, so an endpoint MUST fail a handshake that negotiates one.
+    - The server MUST check the `Origin` header against an allowlist for browser clients. The allowlist MUST contain the origin of the `websocket` endpoint the server advertises in discovery, written as `https://host`, with `:port` only when the port is not 443. Any other origin MUST be configured explicitly. Origins compare ASCII case-insensitively. A request with an origin outside the allowlist fails like any other cover failure (section 5). Non-browser clients MAY omit `Origin` subject to policy. `permessage-deflate` and all other compression extensions MUST NOT be negotiated, since compressing before encryption can leak secrets. Version 1 uses no WebSocket extension, so an endpoint MUST fail a handshake that negotiates one.
 - Control frames
     - WebSocket ping, pong, and close are independent of Rin `PING`. After a Rin `CONNECTION_CLOSE`, the endpoint closes with code 1000, and MAY use 1002 on a framing error. Rin error semantics live inside records, not in the WebSocket close code.
 
@@ -28,7 +28,7 @@
 
 ## 11.4 Direct TLS/TCP
 
-The carrier is a byte stream with concatenated records and no extra framing. TLS 1.3 is REQUIRED on public networks. Plaintext TCP is allowed only on loopback or an explicitly trusted private link. Rin's handshake still runs inside.
+The carrier is a byte stream with concatenated records and no extra framing. TLS 1.3 is REQUIRED on public networks. Plaintext TCP is allowed only on loopback or an explicitly trusted private link. Rin's handshake still runs inside. A server that offers this carrier together with an HTTPS-based carrier SHOULD accept it on a separate address, so that the HTTPS port never answers a Rin record.
 
 ## 11.5 Datagram carriers
 

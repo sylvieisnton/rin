@@ -7,9 +7,10 @@ use std::io::Read;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use rin_core::DiscoveryProfile;
+use rin_core::{CarrierShape, DiscoveryProfile, PaddingMode, ProfileId, ShapingConfig, TimingMode};
 use serde::Deserialize;
 
+use crate::discovery::DISCOVERY_PATH;
 use crate::error::ServerError;
 
 pub const MAX_CONFIG_SIZE: usize = 65_536;
@@ -27,6 +28,13 @@ pub struct Config {
     pub certificate_file: PathBuf,
     pub private_key_file: PathBuf,
     pub discovery: DiscoverySettings,
+    pub stream_listen: Option<SocketAddr>,
+    pub server_name: Option<String>,
+    pub websocket_path: Option<String>,
+    pub allowed_origins: Vec<String>,
+    pub allow_anonymous: bool,
+    pub revoked_tokens: Vec<String>,
+    pub shaping: ShapingConfig,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +57,48 @@ struct RawConfig {
     certificate_file: PathBuf,
     private_key_file: PathBuf,
     discovery: RawDiscoverySettings,
+    stream_listen: Option<SocketAddr>,
+    server_name: Option<String>,
+    websocket_path: Option<String>,
+    #[serde(default)]
+    allowed_origins: Vec<String>,
+    #[serde(default)]
+    allow_anonymous: bool,
+    #[serde(default)]
+    revoked_tokens: Vec<String>,
+    shaping: Option<RawShaping>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RawPadding {
+    Exact,
+    Bounded,
+    Adaptive,
+    None,
+    Shape,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RawTiming {
+    None,
+    Coalesce,
+    Jitter,
+    Imitate,
+    Shape,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawShaping {
+    padding: RawPadding,
+    timing: RawTiming,
+    quantum: Option<u16>,
+    max_delay_ms: Option<u16>,
+    cover_interval_ms: Option<u32>,
+    max_cover_rate: Option<u32>,
+    cover_budget: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +132,37 @@ impl Config {
         if raw.audience.is_empty() {
             return Err(ServerError::InvalidField { field: "audience" });
         }
+        if raw.server_name.as_ref().is_some_and(|name| {
+            name.is_empty() || name.bytes().any(|byte| byte.is_ascii_uppercase())
+        }) {
+            return Err(ServerError::InvalidField {
+                field: "server_name",
+            });
+        }
+        if raw.websocket_path.as_deref().is_some_and(|path| {
+            !path.starts_with('/')
+                || path.starts_with("//")
+                || path == DISCOVERY_PATH
+                || !path
+                    .bytes()
+                    .all(|byte| byte.is_ascii_graphic() && byte != b'#')
+        }) {
+            return Err(ServerError::InvalidField {
+                field: "websocket_path",
+            });
+        }
+        check_profiles(
+            &raw.discovery.profiles,
+            raw.server_name.as_deref(),
+            raw.websocket_path.as_deref(),
+        )?;
+        let shaping = match raw.shaping {
+            Some(shaping) => shaping.validate()?,
+            None => ShapingConfig {
+                profile: ProfileId::HTTPS_WS,
+                ..ShapingConfig::default()
+            },
+        };
         Ok(Self {
             listen: raw.listen,
             audience: raw.audience,
@@ -91,8 +172,81 @@ impl Config {
             certificate_file: directory.join(raw.certificate_file),
             private_key_file: directory.join(raw.private_key_file),
             discovery: raw.discovery.validate(directory)?,
+            stream_listen: raw.stream_listen,
+            server_name: raw.server_name,
+            websocket_path: raw.websocket_path,
+            allowed_origins: raw.allowed_origins,
+            allow_anonymous: raw.allow_anonymous,
+            revoked_tokens: raw.revoked_tokens,
+            shaping,
         })
     }
+}
+
+impl RawShaping {
+    fn validate(self) -> Result<ShapingConfig, ServerError> {
+        let defaults = ShapingConfig::default();
+        let shaping = ShapingConfig {
+            profile: ProfileId::HTTPS_WS,
+            padding: match self.padding {
+                RawPadding::Exact => PaddingMode::Exact,
+                RawPadding::Bounded => PaddingMode::Bounded,
+                RawPadding::Adaptive => PaddingMode::Adaptive,
+                RawPadding::None => PaddingMode::None,
+                RawPadding::Shape => PaddingMode::Shape,
+            },
+            timing: match self.timing {
+                RawTiming::None => TimingMode::None,
+                RawTiming::Coalesce => TimingMode::Coalesce,
+                RawTiming::Jitter => TimingMode::Jitter,
+                RawTiming::Imitate => TimingMode::Imitate,
+                RawTiming::Shape => TimingMode::Shape,
+            },
+            quantum: self.quantum.unwrap_or(defaults.quantum),
+            max_delay_ms: self.max_delay_ms.unwrap_or(defaults.max_delay_ms),
+            cover_interval_ms: self.cover_interval_ms.unwrap_or(defaults.cover_interval_ms),
+            max_cover_rate: self.max_cover_rate.unwrap_or(defaults.max_cover_rate),
+            cover_budget: self.cover_budget.unwrap_or(defaults.cover_budget),
+            ..defaults
+        };
+        shaping
+            .validate()
+            .map_err(|_| ServerError::InvalidField { field: "shaping" })?;
+        Ok(shaping)
+    }
+}
+
+fn check_profiles(
+    profiles: &[RawProfile],
+    server_name: Option<&str>,
+    websocket_path: Option<&str>,
+) -> Result<(), ServerError> {
+    let invalid = || ServerError::InvalidField { field: "profiles" };
+    let [profile] = profiles else {
+        return if profiles.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid())
+        };
+    };
+    let server_name = server_name.ok_or(ServerError::InvalidField {
+        field: "server_name",
+    })?;
+    if profile.id != ProfileId::HTTPS_WS.get()
+        || profile.path == DISCOVERY_PATH
+        || websocket_path == Some(profile.path.as_str())
+    {
+        return Err(invalid());
+    }
+    CarrierShape::new(
+        ProfileId::HTTPS_WS,
+        Some(&profile.path),
+        server_name,
+        profile.subprotocol.as_deref(),
+        &[],
+    )
+    .map_err(|_| invalid())?;
+    Ok(())
 }
 
 impl RawDiscoverySettings {

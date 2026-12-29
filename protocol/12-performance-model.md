@@ -66,6 +66,13 @@ QUIC
 - Such a choice counts against the worker until the connection closes. If the client's address is not validated within a fixed time, the choice and its count are released, so spoofed packets cannot skew the balance permanently (section 14).
 - A packet with a short header and an unknown ID creates no state.
 
+TUN return traffic
+- The Layer 3 gateway opens its TUN interface with `IFF_MULTI_QUEUE`, one queue per worker. A worker writes uplink packets to its own queue.
+- An eBPF program attached with `TUNSETSTEERINGEBPF` selects the queue for each downlink packet. It looks up the IPv4 or IPv6 destination address in a bounded longest-prefix-match map of lease address to worker, so the packet is read by the worker that owns the lease's connection.
+- The relay adds a lease's addresses when its IP flow attaches, before forwarding any of its packets, and removes them when the flow ends.
+- Steering is not validation. The worker still applies sections 10.6 and 10.9 to every packet, and drops a packet whose destination matches none of its leases.
+- A multicast or broadcast packet can be meant for leases on several workers. The program selects one worker, which passes a copy to each other worker with a matching lease, within bounded queues.
+
 Failure
-- If the program cannot be loaded or attached while a QUIC listener is configured, the relay fails to start. It does not fall back to the kernel's address hash.
+- If a steering program cannot be loaded or attached while a QUIC listener or the Layer 3 gateway is configured, the relay fails to start. It does not fall back to the kernel's address hash or automatic TUN queue selection.
 

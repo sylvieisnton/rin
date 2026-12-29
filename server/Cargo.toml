@@ -21,5 +21,5 @@ hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 rin-core = { path = "../core", features = ["crypto"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["net", "rt", "rt-multi-thread", "time", "sync", "macros"] }
+tokio = { version = "1", features = ["io-util", "net", "rt", "rt-multi-thread", "signal", "time", "sync", "macros"] }
 tokio-btls = "0.5"

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use btls::error::ErrorStack;
 use rin_core::crypto::token::TokenError;
-use rin_core::{DiscoveryError, SocketRuleError};
+use rin_core::{CarrierError, DiscoveryError, ErrorCode, SessionError, SocketRuleError};
 
 #[derive(Debug)]
 pub enum ServerError {
@@ -57,6 +57,20 @@ pub enum ServerError {
         error: io::Error,
     },
     Runtime(io::Error),
+    Session(SessionError),
+    Carrier(CarrierError),
+    Transport(io::Error),
+    CarrierClosed,
+    CarrierTimeout,
+    WebSocketFrame,
+    ParamsEncoding,
+    HandshakeTimeout,
+    HandshakeRejected,
+    IdleTimeout,
+    TokenExpired,
+    ClosedByPeer {
+        code: ErrorCode,
+    },
 }
 
 impl fmt::Display for ServerError {
@@ -104,6 +118,18 @@ impl fmt::Display for ServerError {
                 write!(formatter, "cannot listen on {address}: {error}")
             }
             Self::Runtime(error) => write!(formatter, "runtime failed: {error}"),
+            Self::Session(error) => write!(formatter, "session error: {error:?}"),
+            Self::Carrier(error) => write!(formatter, "carrier error: {error:?}"),
+            Self::Transport(error) => write!(formatter, "transport failed: {error}"),
+            Self::CarrierClosed => formatter.write_str("carrier closed"),
+            Self::CarrierTimeout => formatter.write_str("carrier timed out"),
+            Self::WebSocketFrame => formatter.write_str("invalid websocket frame"),
+            Self::ParamsEncoding => formatter.write_str("session parameters cannot be encoded"),
+            Self::HandshakeTimeout => formatter.write_str("handshake timed out"),
+            Self::HandshakeRejected => formatter.write_str("handshake rejected"),
+            Self::IdleTimeout => formatter.write_str("idle timeout"),
+            Self::TokenExpired => formatter.write_str("token expired"),
+            Self::ClosedByPeer { code } => write!(formatter, "closed by peer: {code:?}"),
         }
     }
 }
@@ -125,6 +151,18 @@ impl From<btls::ssl::Error> for ServerError {
 impl From<hyper::Error> for ServerError {
     fn from(error: hyper::Error) -> Self {
         Self::Http(error)
+    }
+}
+
+impl From<SessionError> for ServerError {
+    fn from(error: SessionError) -> Self {
+        Self::Session(error)
+    }
+}
+
+impl From<CarrierError> for ServerError {
+    fn from(error: CarrierError) -> Self {
+        Self::Carrier(error)
     }
 }
 

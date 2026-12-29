@@ -178,7 +178,7 @@ port      = number / number "-" number
 
 IPv6 addresses MUST be bracketed even when there is no port. A CIDR prefix follows the address (and closing bracket, if any) and precedes the port, as in `tcp/[2001:db8::]/32:443`. Omitting a port matches every port. Rules form a union. Token scope intersects server policy and never expands it. Hostnames are matched against the requested name after lowercasing and punycode conversion, not reverse DNS.
 
-A token is valid until `exp`. The server allows at most 30 seconds of clock skew for `nbf` and `iat`, and a session MUST NOT outlive `exp`. `cnf` is REQUIRED for token authentication to prevent bearer replay. Servers SHOULD support `jti` revocation.
+A token is valid until `exp`. The server allows at most 30 seconds of clock skew for `nbf` and `iat`, and a session MUST NOT outlive `exp`. When `exp` passes, the server MUST end the session with `CONNECTION_CLOSE` carrying `AUTHENTICATION_FAILED`, which tells the client that it needs a new token. `cnf` is REQUIRED for token authentication to prevent bearer replay. Servers SHOULD support `jti` revocation.
 
 ## 6.5 Key schedule
 
