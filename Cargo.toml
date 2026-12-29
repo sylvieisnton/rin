@@ -1,4 +1,4 @@
 [workspace]
 resolver = "3"
-members = ["core", "client"]
+members = ["core", "client", "server"]
 exclude = ["third_party"]

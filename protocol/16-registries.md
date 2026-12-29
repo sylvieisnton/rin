@@ -78,3 +78,13 @@ Defined in section 5.3. 0 is `none`, 1-3 are standard profiles, 4-31 are reserve
 Padding modes (section 5.6): 0 `exact`, 1 `bounded`, 2 `adaptive`, 3 `none`, 4 `shape`.
 
 Timing modes (section 5.7): 0 `none`, 1 `coalesce`, 2 `jitter`, 3 `imitate`, 4 `shape`.
+
+## 16.13 Discovery endpoint names
+
+| Name | Carrier | URL scheme |
+| --- | --- | --- |
+| `websocket` | WebSocket (section 11.1) | `wss` |
+| `tls` | Direct TLS/TCP (section 11.4) | `tls` |
+| `http2` | VPN over HTTPS (section 11.6) | `https` |
+| `webtransport` | WebTransport (section 11.2) | `https` |
+| `webrtc` | WebRTC signaling (section 11.3) | `https` |

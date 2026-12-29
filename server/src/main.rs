@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Rin contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+
+#![deny(unsafe_code)]
+
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rin_server::{Config, Credentials, Grant, Publisher, Relay, ServerError, TlsServer};
+use tokio::runtime::Builder;
+
+const USAGE: &str = "usage: rin-server check <config.json>
+       rin-server run <config.json>
+       rin-server token <config.json> <grant.json>
+       rin-server --help
+       rin-server --version";
+
+fn main() -> ExitCode {
+    let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let words: Vec<Option<&str>> = arguments.iter().map(|argument| argument.to_str()).collect();
+    match words.as_slice() {
+        [Some("--help" | "-h")] => {
+            println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        [Some("--version" | "-V")] => {
+            println!("rin-server {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        [Some("check"), _] => report(check(Path::new(&arguments[1]))),
+        [Some("run"), _] => report(run(Path::new(&arguments[1]))),
+        [Some("token"), _, _] => report(token(Path::new(&arguments[1]), Path::new(&arguments[2]))),
+        _ => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn check(path: &Path) -> Result<(), ServerError> {
+    let config = Config::load(path)?;
+    let credentials = Credentials::load(&config)?;
+    TlsServer::new(&config.certificate_file, &config.private_key_file)?;
+    Publisher::check(&config, &credentials)?;
+    println!("configuration is valid");
+    Ok(())
+}
+
+fn run(path: &Path) -> Result<(), ServerError> {
+    let config = Config::load(path)?;
+    let runtime = Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(ServerError::Runtime)?;
+    runtime.block_on(async {
+        let relay = Relay::bind(&config).await?;
+        println!("listening on {}", relay.local_addr());
+        relay.serve().await;
+        Ok(())
+    })
+}
+
+fn token(config_path: &Path, grant_path: &Path) -> Result<(), ServerError> {
+    let config = Config::load(config_path)?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| ServerError::Clock)?
+        .as_secs();
+    let mut token = Grant::load(grant_path)?.issue(&config, now)?;
+    token.push(b'\n');
+    io::stdout().write_all(&token).map_err(ServerError::Runtime)
+}
+
+fn report(result: Result<(), ServerError>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("rin-server: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

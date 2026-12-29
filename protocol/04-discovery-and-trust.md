@@ -22,6 +22,7 @@ The signed input is `"rin-discovery-v1" || body`, where `body` is the exact resp
   "expires_at": 1798586400,
   "endpoints": {
     "websocket": "wss://relay.example/rin",
+    "tls": "tls://relay.example:8443",
     "webtransport": "https://relay.example/rin-wt",
     "webrtc": "https://relay.example/rin-rtc"
   },
@@ -32,6 +33,14 @@ The signed input is `"rin-discovery-v1" || body`, where `body` is the exact resp
 ```
 
 Unknown JSON members are ignored. Duplicates are rejected. Missing `protocol`, `identity_key`, `token_key`, `endpoints`, `sequence`, `issued_at`, or `expires_at` makes the document invalid. `issued_at` and `expires_at` are unsigned Unix seconds, and `issued_at` MUST be less than `expires_at`. A document MUST NOT be used before `issued_at` or at or after `expires_at`.
+
+`endpoints` MUST NOT be empty. Each member maps a carrier name (section 16.13) to a URL for an encrypted carrier:
+
+- `websocket` uses `wss://`.
+- `tls`, the direct TLS/TCP carrier (section 11.4), uses `tls://host:port`. The port is REQUIRED and nonzero, there is no path, and an IPv6 address is written in brackets.
+- Every other member, including `http2`, `webtransport`, and `webrtc`, uses `https://`.
+
+A document with a member that breaks these rules is invalid. Plaintext `tcp` and `ws` endpoints are never listed.
 
 `sequence` is a u64 per origin. The publisher MUST increase it for each changed document. A client MUST reject a sequence below its last accepted sequence, or the same sequence with different body bytes. It MAY reuse a byte-identical document while valid. A verified expired cache entry MAY be retained as a rollback watermark but MUST NOT be used for discovery.
 

@@ -14,6 +14,7 @@ pub const MAX_DISCOVERY_SIZE: usize = 65_536;
 pub const MAX_PROFILES: usize = 32;
 pub const MANDATORY_CIPHER_SUITE: u16 = 1;
 const DISCOVERY_SIGNATURE_LABEL: &[u8] = b"rin-discovery-v1";
+const DIRECT_TLS_ENDPOINT: &str = "tls";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Discovery {
@@ -280,12 +281,18 @@ impl RawDiscovery {
             return Err(DiscoveryError::MissingEndpoints);
         }
         for (endpoint, url) in &self.endpoints {
-            let scheme = if endpoint == "websocket" {
-                "wss://"
-            } else {
-                "https://"
+            let scheme = match endpoint.as_str() {
+                "websocket" => "wss://",
+                DIRECT_TLS_ENDPOINT => "tls://",
+                _ => "https://",
             };
-            if !url.starts_with(scheme) || url.len() == scheme.len() {
+            let valid = url.strip_prefix(scheme).is_some_and(|rest| {
+                if endpoint == DIRECT_TLS_ENDPOINT {
+                    return is_host_and_port(rest);
+                }
+                !rest.is_empty()
+            });
+            if !valid {
                 return Err(DiscoveryError::InsecureEndpoint {
                     endpoint: endpoint.clone(),
                 });
@@ -347,6 +354,15 @@ fn signature_input(body: &[u8]) -> Result<Vec<u8>, DiscoveryError> {
     input.extend_from_slice(DISCOVERY_SIGNATURE_LABEL);
     input.extend_from_slice(body);
     Ok(input)
+}
+
+fn is_host_and_port(authority: &str) -> bool {
+    authority.rsplit_once(':').is_some_and(|(host, port)| {
+        !host.is_empty()
+            && !authority.contains('/')
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|port| port != 0)
+    })
 }
 
 fn decode_key(input: &str) -> Option<[u8; 32]> {

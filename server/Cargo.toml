@@ -1,0 +1,25 @@
+[package]
+name = "rin-server"
+version = "0.1.0"
+edition = "2024"
+description = "relay"
+license = "AGPL-3.0-only"
+
+[lib]
+name = "rin_server"
+
+[[bin]]
+name = "rin-server"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+btls = "0.5"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+rin-core = { path = "../core", features = ["crypto"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["net", "rt", "rt-multi-thread", "time", "sync", "macros"] }
+tokio-btls = "0.5"
