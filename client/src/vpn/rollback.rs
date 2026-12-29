@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use crate::error::ClientError;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostCommand {
     program: &'static str,
     arguments: Vec<String>,
@@ -58,8 +58,16 @@ impl Journal {
         undo: Option<HostCommand>,
     ) -> Result<(), ClientError> {
         change.run()?;
-        self.undo.extend(undo);
+        if let Some(undo) = undo
+            && !self.undo.contains(&undo)
+        {
+            self.undo.push(undo);
+        }
         Ok(())
+    }
+
+    pub fn contains(&self, undo: &HostCommand) -> bool {
+        self.undo.contains(undo)
     }
 
     pub fn rollback(&mut self) {

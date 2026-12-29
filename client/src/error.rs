@@ -4,13 +4,14 @@
 
 use std::fmt;
 use std::io;
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use btls::error::ErrorStack;
 use rin_core::crypto::token::TokenError;
 use rin_core::{
-    CarrierError, ConfigError, DiscoveryError, ErrorCode, ParamsError, ServiceError, SessionError,
-    ShapingError, WebSocketError,
+    CapsuleError, CarrierError, ConfigError, DiscoveryError, ErrorCode, ParamsError, ServiceError,
+    SessionError, ShapingError, WebSocketError,
 };
 
 use crate::config::CarrierKind;
@@ -91,6 +92,16 @@ pub enum ClientError {
     ListenNotLoopback,
     Local(io::Error),
     NoDefaultInterface,
+    MissingVpn,
+    InvalidGroup { group: IpAddr },
+    TooManyGroups { limit: usize },
+    Capsule(CapsuleError),
+    UnexpectedControl,
+    TunnelTimeout,
+    TunnelClosed,
+    LeaseExpired,
+    DatagramTunnelUnavailable,
+    Signal(io::Error),
     InvalidExclusion { entry: String },
     MissingResolver,
     NoUsableResolver,
@@ -266,6 +277,24 @@ impl fmt::Display for ClientError {
                 formatter.write_str("the local adapter must listen on a loopback address")
             }
             Self::Local(error) => write!(formatter, "local socket failed: {error}"),
+            Self::MissingVpn => formatter.write_str("the configuration has no vpn section"),
+            Self::InvalidGroup { group } => {
+                write!(formatter, "{group} is not a multicast group")
+            }
+            Self::TooManyGroups { limit } => {
+                write!(formatter, "more than {limit} multicast groups")
+            }
+            Self::Capsule(error) => write!(formatter, "invalid tunnel data: {error:?}"),
+            Self::UnexpectedControl => {
+                formatter.write_str("relay sent a control message meant for the relay")
+            }
+            Self::TunnelTimeout => formatter.write_str("tunnel setup timed out"),
+            Self::TunnelClosed => formatter.write_str("relay closed the tunnel"),
+            Self::LeaseExpired => formatter.write_str("the address lease expired"),
+            Self::DatagramTunnelUnavailable => {
+                formatter.write_str("datagram tunnels are not implemented")
+            }
+            Self::Signal(error) => write!(formatter, "cannot watch for signals: {error}"),
             Self::NoDefaultInterface => {
                 formatter.write_str("no default route found; set interface in the configuration")
             }
@@ -380,5 +409,11 @@ impl From<ParamsError> for ClientError {
 impl From<ConfigError> for ClientError {
     fn from(error: ConfigError) -> Self {
         Self::IpConfig(error)
+    }
+}
+
+impl From<CapsuleError> for ClientError {
+    fn from(error: CapsuleError) -> Self {
+        Self::Capsule(error)
     }
 }

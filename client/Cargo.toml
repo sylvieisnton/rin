@@ -25,6 +25,6 @@ rin-core = { path = "../core", features = ["crypto"] }
 ruzstd = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["net", "rt", "time", "io-util", "sync", "macros"] }
+tokio = { version = "1", features = ["net", "rt", "time", "io-util", "sync", "macros", "signal"] }
 tokio-btls = "0.5"
 tun-rs = { version = "2.8", default-features = false, features = ["async_tokio"] }

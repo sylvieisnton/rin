@@ -142,11 +142,13 @@ pub async fn connect(
         Duration::from_millis(u64::from(idle_timeout_ms.min(DEFAULT_IDLE_TIMEOUT_MS))),
         cover_interval_ms,
     );
+    let draining = driver.draining();
     Ok(SessionHandle {
         commands,
         driver: tokio::spawn(driver.run()),
         features,
         services,
+        draining,
     })
 }
 

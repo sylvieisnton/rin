@@ -2,26 +2,67 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under Section 7: see COPYRIGHT.md.
 
+pub mod control;
 pub mod dns;
+pub mod pump;
 pub mod rollback;
 pub mod routes;
 pub mod tun;
 
+use std::cell::RefCell;
 use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
 
-use rin_core::{IpConfig, IpConfigEntry, IpPrefix};
+use rin_core::{
+    Capsule, ConfigError, DeliveryMode, ErrorCode, IpConfig, IpConfigEntry, IpDelivery, IpFamily,
+    IpPrefix, IpRequest,
+};
 
 use crate::config::VpnConfig;
 use crate::error::ClientError;
+use crate::services::{IpStream, request_ip};
+use crate::session::{SessionHandle, StreamSender};
+use crate::vpn::control::{Lease, join_request};
 use crate::vpn::dns::apply_resolvers;
 use crate::vpn::rollback::Journal;
-use crate::vpn::routes::{Routes, TunnelRoute, authorised_routes, host_prefix};
-use crate::vpn::tun::Tun;
+use crate::vpn::routes::{Routes, TunnelRoute, authorised_routes, delete_route, host_prefix};
+use crate::vpn::tun::{TUNNEL_NAME, Tun, add_address, delete_address, set_mtu};
+
+pub const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct HostInterface {
     journal: Journal,
     routes: Routes,
-    tun: Tun,
+    tun: Arc<Tun>,
+    vpn: VpnConfig,
+    relay_addresses: Vec<IpAddr>,
+    mtu: u16,
+    addresses: Vec<IpPrefix>,
+    tunnel_routes: Vec<TunnelRoute>,
+}
+
+struct Desired {
+    mtu: u16,
+    addresses: Vec<IpPrefix>,
+    tunnel_routes: Vec<TunnelRoute>,
+}
+
+impl Desired {
+    fn new(config: IpConfig<'_>, vpn: &VpnConfig) -> Result<Self, ClientError> {
+        let mtu = config.reliable_mtu()?;
+        let mut addresses = Vec::new();
+        for entry in config.entries() {
+            if let IpConfigEntry::Address(prefix) = entry? {
+                addresses.push(prefix);
+            }
+        }
+        Ok(Self {
+            mtu,
+            addresses,
+            tunnel_routes: authorised_routes(config, vpn)?,
+        })
+    }
 }
 
 impl HostInterface {
@@ -30,61 +71,94 @@ impl HostInterface {
         vpn: &VpnConfig,
         relay_addresses: &[IpAddr],
     ) -> Result<Self, ClientError> {
-        let mtu = config.reliable_mtu()?;
-        let mut addresses = Vec::new();
-        for entry in config.entries() {
-            if let IpConfigEntry::Address(prefix) = entry? {
-                addresses.push(prefix);
-            }
-        }
-        let tunnel_routes = authorised_routes(config, vpn)?;
-
+        let desired = Desired::new(config, vpn)?;
         let mut journal = Journal::new();
-        let tun = Tun::open(&mut journal, mtu, &addresses)?;
-        match configure(
-            &mut journal,
-            vpn,
-            &addresses,
-            &tunnel_routes,
-            relay_addresses,
-        ) {
-            Ok(routes) => Ok(Self {
-                journal,
-                routes,
-                tun,
-            }),
-            Err(error) => {
-                journal.rollback();
-                Err(error)
-            }
+        let tun = Tun::open(&mut journal, desired.mtu, &desired.addresses)?;
+        let mut routes = Routes::default();
+        if let Err(error) = configure(&mut journal, &mut routes, vpn, &desired, relay_addresses) {
+            journal.rollback();
+            return Err(error);
         }
+        Ok(Self {
+            journal,
+            routes,
+            tun: Arc::new(tun),
+            vpn: vpn.clone(),
+            relay_addresses: relay_addresses.to_vec(),
+            mtu: desired.mtu,
+            addresses: desired.addresses,
+            tunnel_routes: desired.tunnel_routes,
+        })
     }
 
-    pub const fn tun(&self) -> &Tun {
-        &self.tun
+    pub fn update(&mut self, config: IpConfig<'_>) -> Result<(), ClientError> {
+        let desired = Desired::new(config, &self.vpn)?;
+        if desired.mtu != self.mtu {
+            set_mtu(&mut self.journal, desired.mtu)?;
+        }
+        for route in &self.tunnel_routes {
+            if !desired.tunnel_routes.contains(route) {
+                delete_route(*route)?;
+            }
+        }
+        for address in &self.addresses {
+            if !desired.addresses.contains(address) {
+                delete_address(*address)?;
+            }
+        }
+        for address in &desired.addresses {
+            if !self.addresses.contains(address) {
+                add_address(&mut self.journal, *address)?;
+            }
+        }
+        configure(
+            &mut self.journal,
+            &mut self.routes,
+            &self.vpn,
+            &desired,
+            &self.relay_addresses,
+        )?;
+        self.mtu = desired.mtu;
+        self.addresses = desired.addresses;
+        self.tunnel_routes = desired.tunnel_routes;
+        Ok(())
+    }
+
+    pub fn tun(&self) -> Arc<Tun> {
+        Arc::clone(&self.tun)
     }
 
     pub fn exclude(&mut self, address: IpAddr) -> Result<(), ClientError> {
         self.routes.exclude(&mut self.journal, host_prefix(address))
     }
+
+    pub fn route_group(&mut self, group: IpAddr) -> Result<(), ClientError> {
+        self.routes.pin(&mut self.journal, group)
+    }
+}
+
+impl Drop for HostInterface {
+    fn drop(&mut self) {
+        self.journal.rollback();
+    }
 }
 
 fn configure(
     journal: &mut Journal,
+    routes: &mut Routes,
     vpn: &VpnConfig,
-    addresses: &[IpPrefix],
-    tunnel_routes: &[TunnelRoute],
+    desired: &Desired,
     relay_addresses: &[IpAddr],
-) -> Result<Routes, ClientError> {
-    let mut routes = Routes::install(journal, tunnel_routes)?;
+) -> Result<(), ClientError> {
+    routes.install(journal, &desired.tunnel_routes)?;
     for address in relay_addresses {
         routes.exclude(journal, host_prefix(*address))?;
     }
     for prefix in &vpn.excluded_prefixes {
         routes.exclude(journal, *prefix)?;
     }
-    if tunnel_routes.is_empty() {
-        return Ok(routes);
+    if desired.tunnel_routes.is_empty() {
+        return Ok(());
     }
 
     let resolvers: Vec<IpAddr> = vpn
@@ -92,7 +166,8 @@ fn configure(
         .iter()
         .copied()
         .filter(|resolver| {
-            addresses
+            desired
+                .addresses
                 .iter()
                 .any(|prefix| prefix.address.is_ipv4() == resolver.is_ipv4())
                 && !vpn
@@ -105,8 +180,120 @@ fn configure(
         return Err(ClientError::NoUsableResolver);
     }
     for resolver in &resolvers {
-        routes.pin_resolver(journal, *resolver)?;
+        routes.pin(journal, *resolver)?;
     }
-    apply_resolvers(journal, &resolvers)?;
-    Ok(routes)
+    apply_resolvers(journal, &resolvers)
+}
+
+pub async fn run_tunnel(
+    session: &SessionHandle,
+    vpn: &VpnConfig,
+    relay_addresses: &[IpAddr],
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), ClientError> {
+    tokio::pin!(shutdown);
+    let request = IpRequest {
+        lease: Some(&vpn.lease),
+        mtu: vpn.mtu,
+        delivery: Some(match vpn.delivery {
+            DeliveryMode::Auto | DeliveryMode::Reliable => DeliveryMode::Reliable,
+            DeliveryMode::DatagramOnly => return Err(ClientError::DatagramTunnelUnavailable),
+        }),
+        groups: Vec::new(),
+    };
+    let stream = tokio::select! {
+        stream = tokio::time::timeout(SETUP_TIMEOUT, request_ip(session, &request)) => {
+            stream.unwrap_or(Err(ClientError::TunnelTimeout))?
+        }
+        () = &mut shutdown => return Ok(()),
+    };
+    let IpStream {
+        mut sender,
+        mut receiver,
+        config,
+    } = stream;
+
+    let lease = match set_up(vpn, relay_addresses, config) {
+        Ok(lease) => lease,
+        Err(error) => {
+            sender.reset(failure_code(&error));
+            return Err(error);
+        }
+    };
+    let tun = lease.borrow_mut().host_mut().tun();
+    println!("tunnel is up on {TUNNEL_NAME}");
+
+    let ended = async {
+        join_groups(&lease, &vpn.groups, &mut sender).await?;
+        tokio::select! {
+            ended = pump::uplink(&tun, &lease, &mut sender) => ended,
+            ended = pump::downlink(&tun, &lease, &mut receiver) => ended,
+            ended = pump::refresh_exclusions(&lease, &vpn.excluded_domains) => ended,
+            ended = pump::expiry(&lease) => ended,
+            () = session.draining() => Err(ClientError::Draining),
+        }
+    };
+    let ended = tokio::select! {
+        ended = ended => ended,
+        () = &mut shutdown => Ok(()),
+    };
+    drop(lease);
+    sender.reset(ended.as_ref().err().map_or(ErrorCode::NONE, failure_code));
+    ended
+}
+
+fn set_up(
+    vpn: &VpnConfig,
+    relay_addresses: &[IpAddr],
+    config: Vec<u8>,
+) -> Result<RefCell<Lease>, ClientError> {
+    let parsed = IpConfig::parse(&config)?;
+    if parsed.delivery() != Some(IpDelivery::Reliable) {
+        return Err(
+            ConfigError::InvalidDelivery(parsed.delivery().map_or(0, IpDelivery::to_u8)).into(),
+        );
+    }
+    let host = HostInterface::apply(parsed, vpn, relay_addresses)?;
+    Ok(RefCell::new(Lease::new(host, config)?))
+}
+
+async fn join_groups(
+    lease: &RefCell<Lease>,
+    groups: &[IpAddr],
+    sender: &mut StreamSender,
+) -> Result<(), ClientError> {
+    for group in groups {
+        let mtu = {
+            let lease = lease.borrow();
+            if !lease.has_family(*group) {
+                continue;
+            }
+            lease.mtu()
+        };
+        let (family, address) = match group {
+            IpAddr::V4(address) => (IpFamily::Ipv4, address.octets().to_vec()),
+            IpAddr::V6(address) => (IpFamily::Ipv6, address.octets().to_vec()),
+        };
+        let mut capsule = Vec::new();
+        Capsule::Control(join_request(family, &address)).encode(
+            &mut capsule,
+            IpDelivery::Reliable,
+            mtu,
+        )?;
+        sender.send(capsule).await?;
+    }
+    Ok(())
+}
+
+const fn failure_code(error: &ClientError) -> ErrorCode {
+    match error {
+        ClientError::IpConfig(_) | ClientError::Capsule(_) | ClientError::UnexpectedControl => {
+            ErrorCode::INVALID_REQUEST
+        }
+        ClientError::Draining => ErrorCode::SHUTTING_DOWN,
+        ClientError::HostCommand { .. }
+        | ClientError::Tunnel(_)
+        | ClientError::NoUsableResolver => ErrorCode::INTERNAL,
+        _ => ErrorCode::NONE,
+    }
 }

@@ -26,18 +26,9 @@ impl Tun {
             .name(TUNNEL_NAME)
             .build_async()
             .map_err(ClientError::Tunnel)?;
-        let mtu = mtu.to_string();
-        journal.apply(
-            HostCommand::new("ip", ["link", "set", "dev", TUNNEL_NAME, "mtu", &mtu, "up"]),
-            None,
-        )?;
+        set_mtu(journal, mtu)?;
         for prefix in addresses {
-            let address = format!("{}/{}", prefix.address, prefix.prefix_len);
-            let mut arguments = vec!["address", "add", &address, "dev", TUNNEL_NAME];
-            if prefix.address.is_ipv6() {
-                arguments.push("nodad");
-            }
-            journal.apply(HostCommand::new("ip", arguments), None)?;
+            add_address(journal, *prefix)?;
         }
         Ok(Self { device })
     }
@@ -49,4 +40,26 @@ impl Tun {
     pub async fn send(&self, packet: &[u8]) -> io::Result<usize> {
         self.device.send(packet).await
     }
+}
+
+pub fn set_mtu(journal: &mut Journal, mtu: u16) -> Result<(), ClientError> {
+    let mtu = mtu.to_string();
+    journal.apply(
+        HostCommand::new("ip", ["link", "set", "dev", TUNNEL_NAME, "mtu", &mtu, "up"]),
+        None,
+    )
+}
+
+pub fn add_address(journal: &mut Journal, prefix: IpPrefix) -> Result<(), ClientError> {
+    let address = format!("{}/{}", prefix.address, prefix.prefix_len);
+    let mut arguments = vec!["address", "add", &address, "dev", TUNNEL_NAME];
+    if prefix.address.is_ipv6() {
+        arguments.push("nodad");
+    }
+    journal.apply(HostCommand::new("ip", arguments), None)
+}
+
+pub fn delete_address(prefix: IpPrefix) -> Result<(), ClientError> {
+    let address = format!("{}/{}", prefix.address, prefix.prefix_len);
+    HostCommand::new("ip", ["address", "del", &address, "dev", TUNNEL_NAME]).run()
 }

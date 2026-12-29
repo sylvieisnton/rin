@@ -129,11 +129,14 @@ fn add_rule(journal: &mut Journal, family: &str, rule: &[&str]) -> Result<(), Cl
                 .chain(rule.iter().copied()),
         )
     };
+    if journal.contains(&command("del")) {
+        return Ok(());
+    }
     let _ = command("del").run();
     journal.apply(command("add"), Some(command("del")))
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Routes {
     ipv4: bool,
     ipv6: bool,
@@ -141,20 +144,21 @@ pub struct Routes {
 }
 
 impl Routes {
-    pub fn install(journal: &mut Journal, routes: &[TunnelRoute]) -> Result<Self, ClientError> {
-        let installed = Self {
-            ipv4: routes
-                .iter()
-                .any(|route| route.destination.address.is_ipv4()),
-            ipv6: routes
-                .iter()
-                .any(|route| route.destination.address.is_ipv6()),
-            excluded: HashSet::new(),
-        };
+    pub fn install(
+        &mut self,
+        journal: &mut Journal,
+        routes: &[TunnelRoute],
+    ) -> Result<(), ClientError> {
+        self.ipv4 |= routes
+            .iter()
+            .any(|route| route.destination.address.is_ipv4());
+        self.ipv6 |= routes
+            .iter()
+            .any(|route| route.destination.address.is_ipv6());
         for route in routes {
             add_route(journal, route.destination, route.metric)?;
         }
-        for (family, routed) in [("-4", installed.ipv4), ("-6", installed.ipv6)] {
+        for (family, routed) in [("-4", self.ipv4), ("-6", self.ipv6)] {
             if !routed {
                 continue;
             }
@@ -176,7 +180,7 @@ impl Routes {
                 &["priority", TUNNEL_PRIORITY, "lookup", TUNNEL_TABLE],
             )?;
         }
-        Ok(installed)
+        Ok(())
     }
 
     pub const fn carries(&self, address: IpAddr) -> bool {
@@ -208,13 +212,13 @@ impl Routes {
         Ok(())
     }
 
-    pub fn pin_resolver(&self, journal: &mut Journal, resolver: IpAddr) -> Result<(), ClientError> {
-        let prefix = host_prefix(resolver);
+    pub fn pin(&self, journal: &mut Journal, address: IpAddr) -> Result<(), ClientError> {
+        let prefix = host_prefix(address);
         add_route(journal, prefix, 0)?;
         let destination = format!("{}/{}", prefix.address, prefix.prefix_len);
         add_rule(
             journal,
-            family(resolver),
+            family(address),
             &[
                 "to",
                 &destination,
@@ -248,4 +252,26 @@ fn add_route(journal: &mut Journal, destination: IpPrefix, metric: u16) -> Resul
         ),
         None,
     )
+}
+
+pub fn delete_route(route: TunnelRoute) -> Result<(), ClientError> {
+    let destination = route.destination;
+    let prefix = format!("{}/{}", destination.address, destination.prefix_len);
+    let metric = route.metric.to_string();
+    HostCommand::new(
+        "ip",
+        [
+            family(destination.address),
+            "route",
+            "del",
+            &prefix,
+            "dev",
+            TUNNEL_NAME,
+            "table",
+            TUNNEL_TABLE,
+            "metric",
+            &metric,
+        ],
+    )
+    .run()
 }

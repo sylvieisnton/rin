@@ -3,6 +3,7 @@
 // Additional terms under Section 7: see COPYRIGHT.md.
 
 mod capabilities;
+mod ip;
 mod passthrough;
 mod tcp;
 mod udp;
@@ -16,6 +17,7 @@ use crate::error::ClientError;
 use crate::session::{SessionHandle, StreamReceiver, StreamSender};
 
 pub use self::capabilities::{Capabilities, query_capabilities};
+pub use self::ip::{IpStream, request_ip};
 pub use self::passthrough::{MAX_UDP_ASSOCIATIONS, TcpAdapter, UdpAdapter};
 pub use self::tcp::connect_tcp;
 pub use self::udp::{UdpReceiver, UdpSender, connect_udp};

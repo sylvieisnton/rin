@@ -34,5 +34,4 @@ pub use session::{
     connect,
 };
 pub use tls::{Alpn, TlsClient, connect_plaintext};
-pub use vpn::HostInterface;
-pub use vpn::dns::resolve_domains;
+pub use vpn::{HostInterface, SETUP_TIMEOUT, dns::resolve_domains, run_tunnel};

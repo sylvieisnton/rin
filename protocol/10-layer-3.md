@@ -107,7 +107,7 @@ Control types:
 | 0x05 | DIAGNOSTIC | `code:varint \| detail:bytes` |
 | 0x06 | GROUP_STATUS | `family:u8 \| group \| status:u8 \| code:varint` |
 
-The 1024-byte control limit includes the `0x00` marker, the type byte, and the body, but not the capsule length varint. Status values are 0 joined, 1 left, 2 denied, and 3 error. `CONFIG_UPDATE` MAY carry a partial configuration, but MUST NOT change the selected delivery mode. In datagram mode, the reliable stream stays open only for control messages and lifetime management; an IP packet capsule is a stream error.
+The 1024-byte control limit includes the `0x00` marker, the type byte, and the body, but not the capsule length varint. Status values are 0 joined, 1 left, 2 denied, and 3 error. `CONFIG_UPDATE` MAY carry a partial configuration, but MUST NOT change the selected delivery mode. It replaces by TLV type: every type present in the update replaces all earlier values of that type, and types absent from it keep their values. The resulting configuration MUST satisfy the requirements on the original one, including section 10.3. In datagram mode, the reliable stream stays open only for control messages and lifetime management; an IP packet capsule is a stream error.
 
 Any other first byte with high nibble 4 or 6 is an IP packet. Other values are malformed. Malformed packets are dropped and MAY trigger a rate-limited `DIAGNOSTIC`, and repeated violations MAY reset the flow with `IP_MALFORMED_PACKET`. A malformed control message is a stream error.
 

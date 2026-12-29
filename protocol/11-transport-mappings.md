@@ -102,6 +102,10 @@ The client MUST keep a route to the relay outside the tunnel and apply only loca
     - Resolvers come from local configuration only. The client MUST NOT apply `DNS_SERVER` values from the relay. A configuration that authorizes any route MUST name at least one resolver.
     - While any tunnel route is installed, the client MUST send all lookups to these resolvers through the tunnel, adding a host route for each one even if the relay did not offer it. The relay still enforces the lease's remote prefixes on that traffic (section 10.6).
     - A resolver whose address family the lease does not carry, or that an exclusion covers, is skipped. If none remains, host configuration fails.
+- Multicast
+    - A client MAY let the user list multicast groups in local configuration. It sends `JOIN_GROUP` for each when the tunnel starts, and routes a group into the tunnel only while it is joined (section 10.7).
+- Updates
+    - After a `CONFIG_UPDATE` (section 10.4), the client MUST make the interface, routes, and groups match the resulting configuration, under the same local authorization.
 
 If host configuration fails, the client MUST roll back partial changes and reset the IP stream with `INTERNAL_ERROR`. On lease termination (section 10.2), it MUST stop forwarding and undo the interface, route, and DNS changes owned by that lease.
 

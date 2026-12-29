@@ -7,7 +7,7 @@ mod driver;
 mod stream;
 
 use rin_core::service::ServiceId;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::error::ClientError;
@@ -23,6 +23,7 @@ pub struct SessionHandle {
     driver: JoinHandle<Result<(), ClientError>>,
     features: u64,
     services: Vec<u64>,
+    draining: watch::Receiver<bool>,
 }
 
 impl SessionHandle {
@@ -32,6 +33,13 @@ impl SessionHandle {
 
     pub fn services(&self) -> &[u64] {
         &self.services
+    }
+
+    pub(crate) async fn draining(&self) {
+        let mut draining = self.draining.clone();
+        if draining.wait_for(|draining| *draining).await.is_err() {
+            self.ended().await;
+        }
     }
 
     pub(crate) async fn ended(&self) {

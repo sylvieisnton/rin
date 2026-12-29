@@ -5,21 +5,25 @@
 #![deny(unsafe_code)]
 
 use std::ffi::OsString;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use rin_client::{
     ClientError, Config, Destination, Requirements, TcpAdapter, TlsClient, UdpAdapter, connect,
-    default_interface, load_credentials, resolve_trust,
+    default_interface, load_credentials, resolve_trust, run_tunnel,
 };
+use rin_core::params::{FEATURE_IP, FEATURE_IP_MULTICAST};
 use rin_core::service::ServiceId;
+use tokio::net::lookup_host;
 use tokio::runtime::Builder;
+use tokio::signal::unix::{SignalKind, signal};
 
 const USAGE: &str = "usage: rin check <config.json>
        rin resolve <config.json>
        rin connect <config.json>
+       rin vpn <config.json>
        rin passthrough <config.json> <tcp|udp> <listen address> <host:port>
        rin --help
        rin --version";
@@ -39,6 +43,7 @@ fn main() -> ExitCode {
         [Some("check"), _] => report(check(Path::new(&arguments[1]))),
         [Some("resolve"), _] => report(resolve(Path::new(&arguments[1]))),
         [Some("connect"), _] => report(probe(Path::new(&arguments[1]))),
+        [Some("vpn"), _] => report(tunnel(Path::new(&arguments[1]))),
         [
             Some("passthrough"),
             _,
@@ -103,6 +108,62 @@ fn probe(path: &Path) -> Result<(), ClientError> {
         println!("session established");
         println!("features: {:#06x}", session.features());
         session.close().await
+    })
+}
+
+fn tunnel(path: &Path) -> Result<(), ClientError> {
+    let mut config = Config::load(path)?;
+    load_credentials(&config.auth)?;
+    let vpn = config.vpn.clone().ok_or(ClientError::MissingVpn)?;
+    if config.interface.is_none() {
+        config.interface = Some(default_interface()?);
+    }
+    let tls = tls_client(&config)?;
+    let mut requirements = Requirements {
+        features: FEATURE_IP,
+        services: vec![ServiceId::IP],
+    };
+    if !vpn.groups.is_empty() {
+        requirements.features |= FEATURE_IP_MULTICAST;
+    }
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(ClientError::Runtime)?;
+    runtime.block_on(async {
+        let mut interrupt = signal(SignalKind::interrupt()).map_err(ClientError::Signal)?;
+        let mut terminate = signal(SignalKind::terminate()).map_err(ClientError::Signal)?;
+        let mut hangup = signal(SignalKind::hangup()).map_err(ClientError::Signal)?;
+        let shutdown = async {
+            tokio::select! {
+                _ = interrupt.recv() => {}
+                _ = terminate.recv() => {}
+                _ = hangup.recv() => {}
+            }
+        };
+        tokio::pin!(shutdown);
+
+        let establish = async {
+            let trust = resolve_trust(&config, &tls).await?;
+            let host = (trust.endpoint.host(), trust.endpoint.port());
+            let relay_addresses: Vec<IpAddr> = lookup_host(host)
+                .await
+                .map_err(|error| ClientError::Connect {
+                    host: trust.endpoint.host().to_owned(),
+                    error,
+                })?
+                .map(|address| address.ip())
+                .collect();
+            let session = connect(&config, &trust, &tls, &requirements).await?;
+            Ok::<_, ClientError>((session, relay_addresses))
+        };
+        let (session, relay_addresses) = tokio::select! {
+            established = establish => established?,
+            () = &mut shutdown => return Ok(()),
+        };
+        let tunnelled = run_tunnel(&session, &vpn, &relay_addresses, shutdown).await;
+        let closed = session.close().await;
+        tunnelled.and(closed)
     })
 }
 

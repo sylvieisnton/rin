@@ -11,7 +11,7 @@ use rin_core::service::ServiceId;
 use rin_core::{
     CarrierError, ErrorCode, MuxError, Session, SessionError, SessionEvent, StreamId, varint,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::carrier::{CLOSE_TIMEOUT, CarrierReceiver, CarrierSender};
@@ -143,6 +143,7 @@ pub(super) struct Driver {
     last_ping: Instant,
     ping_nonce: u64,
     drain_deadline: Option<Instant>,
+    drain_notice: watch::Sender<bool>,
 }
 
 impl Driver {
@@ -175,7 +176,12 @@ impl Driver {
             last_ping: now,
             ping_nonce: 0,
             drain_deadline: None,
+            drain_notice: watch::Sender::new(false),
         }
+    }
+
+    pub(super) fn draining(&self) -> watch::Receiver<bool> {
+        self.drain_notice.subscribe()
     }
 
     pub(super) async fn run(mut self) -> Result<(), ClientError> {
@@ -548,6 +554,7 @@ impl Driver {
     }
 
     fn drain(&mut self, last_stream_id: u64) -> Result<(), SessionError> {
+        self.drain_notice.send_replace(true);
         self.drain_deadline
             .get_or_insert_with(|| Instant::now() + DRAIN_TIMEOUT);
         for (_, reply) in self.opening.drain(..) {

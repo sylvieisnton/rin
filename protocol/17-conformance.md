@@ -27,6 +27,8 @@ Implementations claiming client host configuration (section 11.8) MUST also veri
 - The relay remains reachable outside the tunnel while a default route is installed.
 - While any tunnel route is installed, lookups use only the local resolvers through the tunnel, and `DNS_SERVER` values from the relay are not applied.
 - A failed host configuration and a lease termination leave no interface, route, or DNS change behind.
+- A `CONFIG_UPDATE` replaces every value of each TLV type it carries, keeps the other types, and leaves the host matching the result.
+- A locally listed group is routed into the tunnel only after `GROUP_STATUS` reports it joined.
 
 Basic vectors:
 

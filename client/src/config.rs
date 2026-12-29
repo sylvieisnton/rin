@@ -12,8 +12,8 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rin_core::service::{MIN_INTERFACE_MTU, valid_dns_name};
 use rin_core::{
-    CarrierShape, DeliveryMode, IpPrefix, PaddingMode, ProfileId, ShapingConfig, SubprotocolPolicy,
-    TimingMode,
+    CarrierShape, DeliveryMode, IpPrefix, MAX_GROUPS, PaddingMode, ProfileId, ShapingConfig,
+    SubprotocolPolicy, TimingMode,
 };
 use serde::Deserialize;
 
@@ -270,6 +270,7 @@ pub struct VpnConfig {
     pub dns_servers: Vec<IpAddr>,
     pub excluded_prefixes: Vec<IpPrefix>,
     pub excluded_domains: Vec<String>,
+    pub groups: Vec<IpAddr>,
 }
 
 #[derive(Debug, Clone)]
@@ -602,6 +603,8 @@ struct RawVpn {
     dns_servers: Vec<IpAddr>,
     #[serde(default)]
     exclude: Vec<String>,
+    #[serde(default)]
+    groups: Vec<IpAddr>,
 }
 
 impl RawVpn {
@@ -611,6 +614,13 @@ impl RawVpn {
         }
         if let Some(mtu) = self.mtu.filter(|mtu| *mtu < MIN_INTERFACE_MTU) {
             return Err(ClientError::InvalidMtu { mtu });
+        }
+        let invalid_group = self.groups.iter().find(|group| !group.is_multicast());
+        if let Some(group) = invalid_group {
+            return Err(ClientError::InvalidGroup { group: *group });
+        }
+        if self.groups.len() > MAX_GROUPS {
+            return Err(ClientError::TooManyGroups { limit: MAX_GROUPS });
         }
         let routed = !self.routes.is_empty() || !self.default_route.is_empty();
         if routed && self.dns_servers.is_empty() {
@@ -651,6 +661,7 @@ impl RawVpn {
             dns_servers: self.dns_servers,
             excluded_prefixes,
             excluded_domains,
+            groups: self.groups,
         })
     }
 }
