@@ -243,7 +243,15 @@ An `APPLICATION` record plaintext holds one or more complete frames. Frames MUST
 
 `FINISHED`, `APPLICATION`, and `KEY_UPDATE` share one sequence number per direction. `KEY_UPDATE` consumes a sequence number, and the new key resets the sequence to 0. Because records arrive in carrier order, there are no sequence gaps on the reliable carrier.
 
-A sender MUST rekey before 2^23 records or 2^30 bytes under one key, whichever comes first. A `KEY_UPDATE` record carries the plaintext `generation:u32` (big-endian) protected with the old key. The receiver checks that it equals the current generation plus one, derives the next key, and switches its receive key. The sender switches its send key after sending the record. Each direction rekeys independently.
+A sender MUST rekey before 2^23 records or 2^36 bytes under one key, whichever comes first. These are limits on the sender, and a receiver MUST NOT reject a `KEY_UPDATE` for arriving earlier or later. A `KEY_UPDATE` record carries the plaintext `generation:u32` (big-endian) protected with the old key. The receiver checks that it equals the current generation plus one, derives the next key, and switches its receive key. The sender switches its send key after sending the record. Each direction rekeys independently.
+
+A `KEY_UPDATE` also advances the datagram generation of its direction (section 6.7), and a receiver keeps only one previous generation. A sender SHOULD NOT rekey more often than these limits require.
+
+Records MAY be sealed and opened concurrently, because each record's key and nonce follow from its position in carrier order. An implementation that does this MUST:
+- Assign each record its key and sequence number in carrier order, before sealing or opening it, and never assign one pair twice.
+- Send records in that order.
+- Act on a record only after it and every earlier record have been authenticated.
+- On the first failure, discard that record and every later one, then close as section 6.8 requires.
 
 ## 6.7 Datagram protection
 

@@ -31,6 +31,8 @@ const MAX_RESPONSE_HEAD_SIZE: usize = 16_384;
 const MAX_RESPONSE_HEADERS: usize = 64;
 const KEY_SIZE: usize = 16;
 const MASK_SIZE: usize = 4;
+const MASK_BLOCK_SIZE: usize = 32;
+const MAX_FRAME_HEADER_SIZE: usize = 14;
 const MAX_CONTROL_PAYLOAD: usize = 125;
 
 const FINAL_BIT: u8 = 0x80;
@@ -61,6 +63,7 @@ pub(super) struct WebSocketReceiver {
     queue: mpsc::WeakSender<Outbound>,
     limits: RecordLimits,
     buffer: Vec<u8>,
+    consumed: usize,
     message: Option<Vec<u8>>,
     pong: PongSlot,
     closed: bool,
@@ -88,6 +91,8 @@ impl WebSocketReceiver {
                 return Ok(None);
             }
             let Some(frame) = self.parse_frame()? else {
+                self.buffer.drain(..self.consumed);
+                self.consumed = 0;
                 self.buffer.reserve(READ_CHUNK_SIZE);
                 let read = self
                     .reader
@@ -153,7 +158,8 @@ impl WebSocketReceiver {
     }
 
     fn parse_frame(&mut self) -> Result<Option<Frame>, ClientError> {
-        let [first, second, rest @ ..] = self.buffer.as_slice() else {
+        let unparsed = &self.buffer[self.consumed..];
+        let [first, second, rest @ ..] = unparsed else {
             return Ok(None);
         };
         let (first, second) = (*first, *second);
@@ -194,11 +200,11 @@ impl WebSocketReceiver {
             self.limits.check_message_size(length)?;
         }
         let header = 2 + extended;
-        let Some(payload) = self.buffer.get(header..header + length) else {
+        let Some(payload) = unparsed.get(header..header + length) else {
             return Ok(None);
         };
         let payload = payload.to_vec();
-        self.buffer.drain(..header + length);
+        self.consumed += header + length;
         Ok(Some(Frame {
             is_final,
             opcode,
@@ -271,6 +277,7 @@ pub(super) async fn dial(
         queue: queue.downgrade(),
         limits: RecordLimits::default(),
         buffer,
+        consumed: 0,
         message: None,
         pong: Arc::clone(&pong),
         closed: false,
@@ -414,6 +421,19 @@ async fn write_frames(
     Ok(())
 }
 
+fn apply_mask(payload: &mut [u8], mask: [u8; MASK_SIZE]) {
+    let wide: [u8; MASK_BLOCK_SIZE] = std::array::from_fn(|index| mask[index % MASK_SIZE]);
+    let (blocks, remainder) = payload.as_chunks_mut::<MASK_BLOCK_SIZE>();
+    for block in blocks {
+        for (byte, key) in block.iter_mut().zip(wide) {
+            *byte ^= key;
+        }
+    }
+    for (byte, key) in remainder.iter_mut().zip(wide) {
+        *byte ^= key;
+    }
+}
+
 async fn write_frame(
     writer: &mut WriteHalf<Box<dyn Transport>>,
     opcode: u8,
@@ -422,7 +442,8 @@ async fn write_frame(
     let mut mask = [0; MASK_SIZE];
     rand_bytes(&mut mask)?;
 
-    let mut frame = vec![FINAL_BIT | opcode];
+    let mut frame = Vec::with_capacity(MAX_FRAME_HEADER_SIZE + payload.len());
+    frame.push(FINAL_BIT | opcode);
     match (u8::try_from(payload.len()), u16::try_from(payload.len())) {
         (Ok(length), _) if length < LENGTH_U16 => frame.push(MASK_BIT | length),
         (_, Ok(length)) => {
@@ -435,12 +456,9 @@ async fn write_frame(
         }
     }
     frame.extend_from_slice(&mask);
-    frame.extend(
-        payload
-            .iter()
-            .zip(mask.iter().cycle())
-            .map(|(byte, key)| byte ^ key),
-    );
+    let start = frame.len();
+    frame.extend_from_slice(payload);
+    apply_mask(&mut frame[start..], mask);
 
     writer
         .write_all(&frame)

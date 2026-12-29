@@ -21,6 +21,7 @@ mod datagram;
 mod error;
 mod event;
 mod handshake;
+mod pipeline;
 mod streams;
 mod transport;
 
@@ -28,6 +29,7 @@ pub use self::config::{ClientAuth, ClientConfig, RetrySettings, ServerConfig};
 pub use self::datagram::DatagramError;
 pub use self::error::SessionError;
 pub use self::event::SessionEvent;
+pub use self::pipeline::{ReceiveJob, ReceivedRecord, Transmit};
 pub use self::transport::TransportError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +62,9 @@ pub struct Session {
     recv_cipher: Option<RecordCipher>,
     datagrams: Option<Datagrams>,
     mux: Option<Mux>,
-    outbound: VecDeque<Vec<u8>>,
+    outbound: VecDeque<Transmit>,
+    prepared: u64,
+    applied: u64,
     pending_frames: VecDeque<Vec<u8>>,
     send_max_record_size: usize,
     shaper: Option<Shaper>,
@@ -122,6 +126,8 @@ impl Session {
             datagrams: None,
             mux: None,
             outbound: VecDeque::new(),
+            prepared: 0,
+            applied: 0,
             pending_frames: VecDeque::new(),
             send_max_record_size: 16_384,
             shaper: None,
@@ -179,6 +185,8 @@ impl Session {
             datagrams: None,
             mux: None,
             outbound: VecDeque::new(),
+            prepared: 0,
+            applied: 0,
             pending_frames: VecDeque::new(),
             send_max_record_size: 16_384,
             shaper: None,
@@ -307,7 +315,7 @@ impl Session {
         }
         let next_is_application = self.outbound.front().map_or_else(
             || !self.pending_frames.is_empty(),
-            |record| record.first() == Some(&RecordType::APPLICATION.to_u8()),
+            |record| record.ty() == Some(RecordType::APPLICATION),
         );
         if self.outbound.is_empty() && self.pending_frames.is_empty() {
             return None;
@@ -357,11 +365,18 @@ impl Session {
         let mut plaintext = Vec::new();
         pad_to(&mut plaintext, target)?;
         *shaper = candidate;
-        self.queue_protected(RecordType::APPLICATION, &plaintext)?;
+        self.queue_protected(RecordType::APPLICATION, plaintext)?;
         Ok(true)
     }
 
     pub fn poll_transmit(&mut self) -> Result<Option<Vec<u8>>, SessionError> {
+        self.poll_transmit_job()?
+            .map(Transmit::into_record)
+            .transpose()
+            .map_err(SessionError::Secure)
+    }
+
+    pub fn poll_transmit_job(&mut self) -> Result<Option<Transmit>, SessionError> {
         if self.is_closed() {
             return Ok(None);
         }
@@ -375,13 +390,13 @@ impl Session {
             self.flush_one_record()?;
         }
         if let Some(record) = self.outbound.pop_front() {
-            if record.first() == Some(&RecordType::KEY_UPDATE.to_u8())
+            if record.ty() == Some(RecordType::KEY_UPDATE)
                 && let Some(datagrams) = &mut self.datagrams
             {
                 datagrams.note_transmitted_update();
             }
             self.touch();
-            if record.first() == Some(&RecordType::APPLICATION.to_u8()) {
+            if record.ty() == Some(RecordType::APPLICATION) {
                 self.last_application = Some(self.last_activity);
                 self.send_deadline = None;
                 if let Some(send_shaper) = self.shaper.as_mut() {
@@ -397,6 +412,9 @@ impl Session {
     }
 
     pub fn receive(&mut self, input: &[u8]) -> Result<Vec<SessionEvent>, SessionError> {
+        if self.prepared != self.applied {
+            return Err(SessionError::OutOfOrder);
+        }
         let mut events = Vec::new();
         for record in records(input) {
             let record = record?;
@@ -414,12 +432,12 @@ impl Session {
         record.push(ty.to_u8());
         varint::encode_into(body.len() as u64, &mut record)?;
         record.extend_from_slice(body);
-        self.outbound.push_back(record);
+        self.outbound.push_back(Transmit::Ready(record));
         self.touch();
         Ok(())
     }
 
-    fn queue_protected(&mut self, ty: RecordType, plaintext: &[u8]) -> Result<(), SessionError> {
+    fn queue_protected(&mut self, ty: RecordType, plaintext: Vec<u8>) -> Result<(), SessionError> {
         if ty == RecordType::APPLICATION
             && self
                 .send_cipher
@@ -432,9 +450,8 @@ impl Session {
             .send_cipher
             .as_mut()
             .ok_or(SessionError::WrongState { state: self.state })?;
-        let mut record = Vec::new();
-        cipher.encrypt(ty, plaintext, &mut record)?;
-        self.outbound.push_back(record);
+        let job = cipher.prepare_seal(ty, plaintext)?;
+        self.outbound.push_back(Transmit::Seal(job));
         self.touch();
         Ok(())
     }
@@ -485,8 +502,12 @@ impl Session {
         while let Some(frame) = self.pending_frames.front() {
             let remaining = target.saturating_sub(plaintext.len());
             if frame.len() <= remaining {
-                plaintext.extend_from_slice(frame);
-                self.pending_frames.pop_front();
+                if plaintext.is_empty() {
+                    plaintext = self.pending_frames.pop_front().unwrap_or_default();
+                } else {
+                    plaintext.extend_from_slice(frame);
+                    self.pending_frames.pop_front();
+                }
                 continue;
             }
             if let Some(Frame::Data {
@@ -525,7 +546,7 @@ impl Session {
             if let Some(shaper) = self.shaper.as_mut() {
                 shaper.pad(&mut plaintext)?;
             }
-            self.queue_protected(RecordType::APPLICATION, &plaintext)?;
+            self.queue_protected(RecordType::APPLICATION, plaintext)?;
         }
         Ok(())
     }

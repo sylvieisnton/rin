@@ -19,6 +19,9 @@ use crate::error::ClientError;
 use self::datagram::Outgoing;
 use self::driver::Command;
 
+const RECEIVE_WINDOW: u64 = 67_108_864;
+const STREAM_RECEIVE_WINDOW: u64 = 33_554_432;
+
 pub use self::connect::{HANDSHAKE_TIMEOUT, Requirements, connect};
 pub(crate) use self::datagram::FlowKind;
 pub use self::datagram::{DatagramReceiver, DatagramSender};

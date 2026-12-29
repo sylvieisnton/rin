@@ -95,7 +95,11 @@ Flow control is byte-based and applies only to `DATA` payload bytes, not frame h
 - A per-stream receive window (`initial_max_stream_data`)
 - Stream-count limits (`initial_max_streams_bidi`, `initial_max_streams_uni`)
 
-A sender MUST NOT send `DATA` past either the connection or stream credit. The receiver grants more credit with additive `MAX_DATA` and `MAX_STREAM_DATA` increments, and a limit never decreases. A receiver MUST reserve buffer capacity before granting credit. It SHOULD batch credit updates, sending one when consumed bytes reach at least a quarter of the window or when the remaining window drops below 1024 bytes and the peer could block.
+A sender MUST NOT send `DATA` past either the connection or stream credit. The receiver grants more credit with additive `MAX_DATA` and `MAX_STREAM_DATA` increments, and a limit never decreases. A receiver MUST reserve buffer capacity before granting credit.
+
+Throughput is at most one window per round trip, so a receiver SHOULD keep both windows at least as large as the bandwidth-delay product it intends to sustain. At 20 Gbit/s that is 25 MB at 10 ms and 250 MB at 100 ms. The initial windows MAY be small, and a receiver MAY enlarge a window at any time by granting more than was consumed, within its memory budget. The connection window bounds the sum of all streams.
+
+A receiver SHOULD batch credit updates, sending one when consumed bytes reach at least a quarter of the window or when the remaining window drops below 1024 bytes and the peer could block.
 
 `RESET_STREAM` declares `final_size`, the total number of bytes sent on that stream. The receiver charges connection-level credit for `final_size` rather than only received bytes, then closes the stream. If the receiver has already seen more than `final_size`, it is `FINAL_SIZE_ERROR`. `FIN` declares the final size implicitly as the bytes received before it.
 

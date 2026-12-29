@@ -1,6 +1,10 @@
-use crate::carrier::PROTECTED_RECORD_OVERHEAD;
+use std::sync::Arc;
+
+use crate::carrier::{MAX_RECORD_HEADER_SIZE, PROTECTED_RECORD_OVERHEAD};
 use crate::codec::{ReadError, Reader};
-use crate::crypto::{CryptoError, aead_encrypt, aead_open, derive_direction_keys, flow_keys};
+use crate::crypto::{
+    AeadKey, CryptoError, aead_encrypt, aead_open, derive_direction_keys, flow_keys,
+};
 use crate::error::ErrorCode;
 use crate::record::{Record, RecordType};
 use crate::varint::{self, EncodeError};
@@ -9,16 +13,129 @@ pub const DATAGRAM_RECORD_TYPE: u8 = RecordType::DATAGRAM.to_u8();
 pub const AEAD_TAG_SIZE: usize = PROTECTED_RECORD_OVERHEAD;
 
 const KEY_UPDATE_RECORD_THRESHOLD: u64 = (1 << 23) - 2;
-const KEY_UPDATE_BYTE_THRESHOLD: u64 = (1 << 30) - (1 << 21);
+const KEY_UPDATE_BYTE_THRESHOLD: u64 = (1 << 36) - (1 << 21);
 
 #[derive(Clone)]
 pub struct RecordCipher {
     next_secret: [u8; 32],
-    key: [u8; 32],
+    key: Arc<AeadKey>,
     init_vect: [u8; 12],
     generation: u32,
     sequence: u64,
     protected_bytes: u64,
+}
+
+pub struct SealJob {
+    key: Arc<AeadKey>,
+    nonce: [u8; 12],
+    ty: RecordType,
+    plaintext: Vec<u8>,
+}
+
+impl SealJob {
+    pub const fn ty(&self) -> RecordType {
+        self.ty
+    }
+
+    pub fn plaintext_len(&self) -> usize {
+        self.plaintext.len()
+    }
+
+    pub fn seal(self) -> Result<Vec<u8>, SecureError> {
+        let ciphertext_len = self.plaintext.len() + AEAD_TAG_SIZE;
+        let mut record =
+            Vec::with_capacity(1 + varint::encoded_len(ciphertext_len as u64) + ciphertext_len);
+        record.push(self.ty.to_u8());
+        varint::encode_into(ciphertext_len as u64, &mut record)?;
+        let header_len = record.len();
+        record.extend_from_slice(&self.plaintext);
+        let mut header = [0; MAX_RECORD_HEADER_SIZE];
+        header[..header_len].copy_from_slice(&record[..header_len]);
+        self.key
+            .seal_in_place(&self.nonce, &header[..header_len], &mut record, header_len)?;
+        Ok(record)
+    }
+}
+
+pub struct OpenJob {
+    key: Arc<AeadKey>,
+    nonce: [u8; 12],
+    ty: RecordType,
+    generation: u32,
+    record: Vec<u8>,
+    header_len: usize,
+}
+
+impl OpenJob {
+    pub fn open(mut self) -> Result<OpenedBuffer, SecureError> {
+        let (header, body) = self.record.split_at_mut(self.header_len);
+        let length = self.key.open_in_place(&self.nonce, header, body)?;
+        let plaintext = &body[..length];
+        let mut key_update = None;
+        match self.ty.to_u8() {
+            value if value == RecordType::FINISHED.to_u8() => {
+                if length != 32 {
+                    return Err(SecureError::InvalidFinishedLength { len: length });
+                }
+            }
+            value if value == RecordType::APPLICATION.to_u8() => {
+                if length == 0 {
+                    return Err(SecureError::EmptyApplication);
+                }
+            }
+            value if value == RecordType::KEY_UPDATE.to_u8() => {
+                let Ok(bytes) = <[u8; 4]>::try_from(plaintext) else {
+                    return Err(SecureError::InvalidKeyUpdateLength { len: length });
+                };
+                let generation = u32::from_be_bytes(bytes);
+                let expected = self
+                    .generation
+                    .checked_add(1)
+                    .ok_or(SecureError::GenerationOverflow)?;
+                if generation != expected {
+                    return Err(SecureError::UnexpectedGeneration {
+                        expected,
+                        actual: generation,
+                    });
+                }
+                key_update = Some(generation);
+            }
+            _ => {
+                return Err(SecureError::NotProtected {
+                    ty: self.ty.to_u8(),
+                });
+            }
+        }
+        Ok(OpenedBuffer {
+            ty: self.ty,
+            key_update,
+            record: self.record,
+            start: self.header_len,
+            length,
+        })
+    }
+}
+
+pub struct OpenedBuffer {
+    ty: RecordType,
+    key_update: Option<u32>,
+    record: Vec<u8>,
+    start: usize,
+    length: usize,
+}
+
+impl OpenedBuffer {
+    pub const fn ty(&self) -> RecordType {
+        self.ty
+    }
+
+    pub const fn key_update(&self) -> Option<u32> {
+        self.key_update
+    }
+
+    pub fn plaintext(&self) -> &[u8] {
+        &self.record[self.start..self.start + self.length]
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +149,7 @@ impl RecordCipher {
         let keys = derive_direction_keys(&secret, 0)?;
         Ok(Self {
             next_secret: keys.next_secret,
-            key: keys.key,
+            key: Arc::new(AeadKey::new(&keys.key)?),
             init_vect: keys.init_vect,
             generation: 0,
             sequence: 0,
@@ -59,6 +176,16 @@ impl RecordCipher {
         plaintext: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<(), SecureError> {
+        let record = self.prepare_seal(ty, plaintext.to_vec())?.seal()?;
+        out.extend_from_slice(&record);
+        Ok(())
+    }
+
+    pub fn prepare_seal(
+        &mut self,
+        ty: RecordType,
+        plaintext: Vec<u8>,
+    ) -> Result<SealJob, SecureError> {
         if ty.to_u8() == RecordType::KEY_UPDATE.to_u8() {
             return Err(SecureError::WrongRecordType {
                 expected: RecordType::APPLICATION.to_u8(),
@@ -68,79 +195,89 @@ impl RecordCipher {
         if !ty.is_protected() {
             return Err(SecureError::NotProtected { ty: ty.to_u8() });
         }
-        validate_plaintext(ty, plaintext)?;
-        self.encrypt_protected(ty, plaintext, out)
+        validate_plaintext(ty, &plaintext)?;
+        self.seal_job(ty, plaintext)
     }
 
     pub fn encrypt_key_update(&mut self, out: &mut Vec<u8>) -> Result<u32, SecureError> {
+        let (job, generation) = self.prepare_key_update()?;
+        out.extend_from_slice(&job.seal()?);
+        Ok(generation)
+    }
+
+    pub fn prepare_key_update(&mut self) -> Result<(SealJob, u32), SecureError> {
         let generation = self
             .generation
             .checked_add(1)
             .ok_or(SecureError::GenerationOverflow)?;
-        self.encrypt_protected(RecordType::KEY_UPDATE, &generation.to_be_bytes(), out)?;
+        let job = self.seal_job(RecordType::KEY_UPDATE, generation.to_be_bytes().to_vec())?;
         self.advance_to(generation)?;
-        Ok(generation)
+        Ok((job, generation))
     }
 
     pub fn open(&mut self, record: Record<'_>) -> Result<OpenedRecord, SecureError> {
-        let ty = record.ty();
+        let mut bytes = Vec::new();
+        record.encode(&mut bytes)?;
+        let header_len = bytes.len() - record.body().len();
+        let opened = self.open_job(record.ty(), bytes, header_len)?.open()?;
+        self.commit_open(record.ty())?;
+        Ok(match opened.key_update() {
+            Some(generation) => OpenedRecord::KeyUpdate { generation },
+            None => OpenedRecord::Payload {
+                ty: opened.ty(),
+                plaintext: opened.plaintext().to_vec(),
+            },
+        })
+    }
+
+    pub fn prepare_open(&mut self, record: Vec<u8>) -> Result<OpenJob, SecureError> {
+        let mut reader = Reader::new(&record);
+        let ty = RecordType::from_u8(reader.read_u8()?);
+        let declared = reader.read_varint()?;
+        if declared != reader.remaining() as u64 {
+            return Err(SecureError::Truncated);
+        }
+        let header_len = record.len() - reader.remaining();
+        let job = self.open_job(ty, record, header_len)?;
+        self.commit_open(ty)?;
+        Ok(job)
+    }
+
+    fn open_job(
+        &self,
+        ty: RecordType,
+        record: Vec<u8>,
+        header_len: usize,
+    ) -> Result<OpenJob, SecureError> {
         if !ty.is_protected() {
             return Err(SecureError::NotProtected { ty: ty.to_u8() });
         }
         if self.sequence == u64::MAX {
             return Err(SecureError::SequenceExhausted);
         }
-        let nonce = record_nonce(&self.init_vect, self.sequence);
-        let header = record_header(ty, record.body().len())?;
-        let plaintext = aead_open(&self.key, &nonce, &header, record.body())?;
-        self.sequence += 1;
-
-        match ty.to_u8() {
-            value if value == RecordType::FINISHED.to_u8() => {
-                if plaintext.len() != 32 {
-                    return Err(SecureError::InvalidFinishedLength {
-                        len: plaintext.len(),
-                    });
-                }
-                Ok(OpenedRecord::Payload { ty, plaintext })
-            }
-            value if value == RecordType::APPLICATION.to_u8() => {
-                if plaintext.is_empty() {
-                    return Err(SecureError::EmptyApplication);
-                }
-                Ok(OpenedRecord::Payload { ty, plaintext })
-            }
-            value if value == RecordType::KEY_UPDATE.to_u8() => {
-                if plaintext.len() != 4 {
-                    return Err(SecureError::InvalidKeyUpdateLength {
-                        len: plaintext.len(),
-                    });
-                }
-                let generation =
-                    u32::from_be_bytes([plaintext[0], plaintext[1], plaintext[2], plaintext[3]]);
-                let expected = self
-                    .generation
-                    .checked_add(1)
-                    .ok_or(SecureError::GenerationOverflow)?;
-                if generation != expected {
-                    return Err(SecureError::UnexpectedGeneration {
-                        expected,
-                        actual: generation,
-                    });
-                }
-                self.advance_to(generation)?;
-                Ok(OpenedRecord::KeyUpdate { generation })
-            }
-            _ => Err(SecureError::NotProtected { ty: ty.to_u8() }),
-        }
+        Ok(OpenJob {
+            key: Arc::clone(&self.key),
+            nonce: record_nonce(&self.init_vect, self.sequence),
+            ty,
+            generation: self.generation,
+            record,
+            header_len,
+        })
     }
 
-    fn encrypt_protected(
-        &mut self,
-        ty: RecordType,
-        plaintext: &[u8],
-        out: &mut Vec<u8>,
-    ) -> Result<(), SecureError> {
+    fn commit_open(&mut self, ty: RecordType) -> Result<(), SecureError> {
+        self.sequence += 1;
+        if ty.to_u8() != RecordType::KEY_UPDATE.to_u8() {
+            return Ok(());
+        }
+        let generation = self
+            .generation
+            .checked_add(1)
+            .ok_or(SecureError::GenerationOverflow)?;
+        self.advance_to(generation)
+    }
+
+    fn seal_job(&mut self, ty: RecordType, plaintext: Vec<u8>) -> Result<SealJob, SecureError> {
         if self.sequence == u64::MAX {
             return Err(SecureError::SequenceExhausted);
         }
@@ -148,14 +285,15 @@ impl RecordCipher {
             .len()
             .checked_add(AEAD_TAG_SIZE)
             .ok_or(SecureError::RecordTooLarge)?;
-        let header = record_header(ty, ciphertext_len)?;
-        let nonce = record_nonce(&self.init_vect, self.sequence);
-        let ciphertext = aead_encrypt(&self.key, &nonce, &header, plaintext)?;
-        out.extend_from_slice(&header);
-        out.extend_from_slice(&ciphertext);
+        let job = SealJob {
+            key: Arc::clone(&self.key),
+            nonce: record_nonce(&self.init_vect, self.sequence),
+            ty,
+            plaintext,
+        };
         self.sequence += 1;
         self.protected_bytes = self.protected_bytes.saturating_add(ciphertext_len as u64);
-        Ok(())
+        Ok(job)
     }
 
     fn advance_to(&mut self, generation: u32) -> Result<(), SecureError> {
@@ -171,7 +309,7 @@ impl RecordCipher {
         }
         let keys = derive_direction_keys(&self.next_secret, generation)?;
         self.next_secret = keys.next_secret;
-        self.key = keys.key;
+        self.key = Arc::new(AeadKey::new(&keys.key)?);
         self.init_vect = keys.init_vect;
         self.generation = generation;
         self.sequence = 0;
@@ -191,13 +329,6 @@ fn validate_plaintext(ty: RecordType, plaintext: &[u8]) -> Result<(), SecureErro
         return Err(SecureError::EmptyApplication);
     }
     Ok(())
-}
-
-fn record_header(ty: RecordType, body_len: usize) -> Result<Vec<u8>, SecureError> {
-    let mut header = Vec::new();
-    header.push(ty.to_u8());
-    varint::encode_into(body_len as u64, &mut header)?;
-    Ok(header)
 }
 
 fn record_nonce(init_vect: &[u8; 12], sequence: u64) -> [u8; 12] {

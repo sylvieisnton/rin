@@ -69,7 +69,10 @@ pub use mux::{
 pub use params::{AuthMethodParam, Extension, Param, ParamsError, Profile, Service, SessionParams};
 pub use record::{Record, RecordError, RecordType, records};
 #[cfg(feature = "crypto")]
-pub use secure::{DatagramRecord, OpenedRecord, RecordCipher, ReplayWindow, SecureError};
+pub use secure::{
+    DatagramRecord, OpenJob, OpenedBuffer, OpenedRecord, RecordCipher, ReplayWindow, SealJob,
+    SecureError,
+};
 pub use service::{
     CapabilitiesRequest, DeliveryMode, ExtensionRequest, ExtensionResponse, GroupFilter, Host,
     IpFamily, IpGroup, IpRequest, IpResponse, MAX_UDP_PAYLOAD_SIZE, Request, Response,
@@ -78,8 +81,8 @@ pub use service::{
 };
 #[cfg(feature = "crypto")]
 pub use session::{
-    ClientAuth, ClientConfig, DatagramError, RetrySettings, ServerConfig, Session, SessionError,
-    SessionEvent, SessionState, TransportError,
+    ClientAuth, ClientConfig, DatagramError, ReceiveJob, ReceivedRecord, RetrySettings,
+    ServerConfig, Session, SessionError, SessionEvent, SessionState, Transmit, TransportError,
 };
 pub use socket::{
     PortRange, Protocol, SocketRule, SocketRuleError, SocketRules, SocketTarget, Target,

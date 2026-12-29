@@ -2,8 +2,7 @@ pub(crate) mod json;
 pub mod retry;
 pub mod token;
 
-use chacha20poly1305::aead::{Aead, Payload};
-use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce};
+use aws_lc_rs::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
@@ -94,22 +93,57 @@ pub fn ed25519_verify(
         .map_err(|_| CryptoError::InvalidSignature)
 }
 
+pub struct AeadKey(LessSafeKey);
+
+impl AeadKey {
+    pub fn new(key: &[u8; 32]) -> Result<Self, CryptoError> {
+        let key = UnboundKey::new(&CHACHA20_POLY1305, key).map_err(|_| CryptoError::InvalidKey)?;
+        Ok(Self(LessSafeKey::new(key)))
+    }
+
+    pub fn seal_in_place(
+        &self,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        buffer: &mut Vec<u8>,
+        start: usize,
+    ) -> Result<(), CryptoError> {
+        let plaintext = buffer.get_mut(start..).ok_or(CryptoError::Aead)?;
+        let tag = self
+            .0
+            .seal_in_place_separate_tag(
+                Nonce::assume_unique_for_key(*nonce),
+                Aad::from(aad),
+                plaintext,
+            )
+            .map_err(|_| CryptoError::Aead)?;
+        buffer.extend_from_slice(tag.as_ref());
+        Ok(())
+    }
+
+    pub fn open_in_place(
+        &self,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        in_out: &mut [u8],
+    ) -> Result<usize, CryptoError> {
+        self.0
+            .open_in_place(Nonce::assume_unique_for_key(*nonce), Aad::from(aad), in_out)
+            .map(|plaintext| plaintext.len())
+            .map_err(|_| CryptoError::Aead)
+    }
+}
+
 pub fn aead_encrypt(
     key: &[u8; 32],
     nonce: &[u8; 12],
     aad: &[u8],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
-    let cipher = ChaCha20Poly1305::new_from_slice(key).map_err(|_| CryptoError::InvalidKey)?;
-    cipher
-        .encrypt(
-            Nonce::from_slice(nonce),
-            Payload {
-                msg: plaintext,
-                aad,
-            },
-        )
-        .map_err(|_| CryptoError::Aead)
+    let mut buffer = Vec::with_capacity(plaintext.len() + CHACHA20_POLY1305.tag_len());
+    buffer.extend_from_slice(plaintext);
+    AeadKey::new(key)?.seal_in_place(nonce, aad, &mut buffer, 0)?;
+    Ok(buffer)
 }
 
 pub fn aead_open(
@@ -118,16 +152,10 @@ pub fn aead_open(
     aad: &[u8],
     ciphertext: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
-    let cipher = ChaCha20Poly1305::new_from_slice(key).map_err(|_| CryptoError::InvalidKey)?;
-    cipher
-        .decrypt(
-            Nonce::from_slice(nonce),
-            Payload {
-                msg: ciphertext,
-                aad,
-            },
-        )
-        .map_err(|_| CryptoError::Aead)
+    let mut buffer = ciphertext.to_vec();
+    let length = AeadKey::new(key)?.open_in_place(nonce, aad, &mut buffer)?;
+    buffer.truncate(length);
+    Ok(buffer)
 }
 
 pub fn transcript_hash(ch: &[u8], sh: &[u8]) -> [u8; 32] {

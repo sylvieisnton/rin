@@ -2,12 +2,99 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under Section 7: see COPYRIGHT.md.
 
+use std::sync::{Arc, OnceLock};
+
 use rin_core::{ErrorCode, StreamId};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc};
 
 use crate::error::ClientError;
 
 use super::driver::Command;
+
+const SEND_BUDGET: u32 = 4_194_304;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Failure {
+    Reset(ErrorCode),
+    Draining,
+    Closed,
+}
+
+pub(super) struct SendWindow {
+    budget: Semaphore,
+    failure: OnceLock<Failure>,
+}
+
+impl SendWindow {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            budget: Semaphore::new(SEND_BUDGET as usize),
+            failure: OnceLock::new(),
+        })
+    }
+
+    pub(super) fn fail(&self, failure: Failure) {
+        let _ = self.failure.set(failure);
+        self.budget.close();
+    }
+
+    async fn reserve(self: &Arc<Self>, length: usize) -> Result<Reservation, ClientError> {
+        let permits = u32::try_from(length)
+            .unwrap_or(SEND_BUDGET)
+            .clamp(1, SEND_BUDGET);
+        self.acquire(permits).await?;
+        Ok(Reservation {
+            window: Arc::clone(self),
+            permits,
+            released: false,
+        })
+    }
+
+    async fn drained(&self) -> Result<(), ClientError> {
+        self.acquire(SEND_BUDGET).await?;
+        self.budget.add_permits(SEND_BUDGET as usize);
+        Ok(())
+    }
+
+    async fn acquire(&self, permits: u32) -> Result<(), ClientError> {
+        match self.budget.acquire_many(permits).await {
+            Ok(permit) => {
+                permit.forget();
+                Ok(())
+            }
+            Err(_) => Err(match self.failure.get() {
+                Some(Failure::Reset(code)) => ClientError::StreamReset { code: *code },
+                Some(Failure::Draining) => ClientError::Draining,
+                Some(Failure::Closed) | None => ClientError::SessionClosed,
+            }),
+        }
+    }
+}
+
+pub(super) struct Reservation {
+    window: Arc<SendWindow>,
+    permits: u32,
+    released: bool,
+}
+
+impl Reservation {
+    pub(super) fn release(mut self) {
+        self.released = true;
+        self.window.budget.add_permits(self.permits as usize);
+    }
+
+    pub(super) fn fail(self, failure: Failure) {
+        self.window.fail(failure);
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if !self.released {
+            self.window.fail(Failure::Closed);
+        }
+    }
+}
 
 pub(super) enum Incoming {
     Data(Vec<u8>),
@@ -18,14 +105,20 @@ pub(super) enum Incoming {
 pub struct StreamSender {
     stream_id: StreamId,
     commands: mpsc::UnboundedSender<Command>,
+    window: Arc<SendWindow>,
     ended: bool,
 }
 
 impl StreamSender {
-    pub(super) const fn new(stream_id: StreamId, commands: mpsc::UnboundedSender<Command>) -> Self {
+    pub(super) const fn new(
+        stream_id: StreamId,
+        commands: mpsc::UnboundedSender<Command>,
+        window: Arc<SendWindow>,
+    ) -> Self {
         Self {
             stream_id,
             commands,
+            window,
             ended: false,
         }
     }
@@ -40,7 +133,8 @@ impl StreamSender {
 
     pub async fn finish(mut self) -> Result<(), ClientError> {
         self.ended = true;
-        self.write(Vec::new(), true).await
+        self.write(Vec::new(), true).await?;
+        self.window.drained().await
     }
 
     pub fn reset(mut self, code: ErrorCode) {
@@ -52,16 +146,15 @@ impl StreamSender {
     }
 
     async fn write(&mut self, data: Vec<u8>, fin: bool) -> Result<(), ClientError> {
-        let (done, completed) = oneshot::channel();
+        let reservation = self.window.reserve(data.len()).await?;
         self.commands
             .send(Command::Write {
                 stream_id: self.stream_id,
                 data,
                 fin,
-                done,
+                reservation,
             })
-            .map_err(|_| ClientError::SessionClosed)?;
-        completed.await.map_err(|_| ClientError::SessionClosed)?
+            .map_err(|_| ClientError::SessionClosed)
     }
 }
 

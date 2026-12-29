@@ -10,7 +10,7 @@ Rin is designed to be:
 - Stable
     - The wire format has one encoder, strict parsing, bound resources, explicit states, and complete error classification.
 - Fast
-    - The common path is a small binary header, without json or per-package-acknowledgement and no mandatory round trip. Multiple frames share one tag.
+    - The common path is a small binary header, without json or per-package-acknowledgement and no mandatory round trip. Multiple frames share one tag. The protocol must not prevent 20 Gbit/s in each direction at once on hosts and paths that can carry it (section 12.2).
 - Hidden where required
     - A deployment can select a camouflage profile so that handshake and record sizes, timing, and carriers look like regular traffic such as HTTPS. This does not change session security.
 - Complete with regards to Layer 3

@@ -6,32 +6,33 @@ use std::time::Duration;
 
 use btls::rand::rand_bytes;
 use rin_core::params::{
-    DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_INITIAL_MAX_DATA, DEFAULT_INITIAL_MAX_STREAM_DATA, FEATURE_IP,
-    FEATURE_IP_DATAGRAM, FEATURE_PADDING, FEATURE_SESSION_DRAIN, FEATURE_UDP_DELIVERY_MODES, Param,
-    Profile, SessionParams,
+    DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_MAX_RECORD_SIZE, FEATURE_IP, FEATURE_IP_DATAGRAM,
+    FEATURE_PADDING, FEATURE_SESSION_DRAIN, FEATURE_UDP_DELIVERY_MODES, Param, Profile,
+    SessionParams,
 };
 use rin_core::service::ServiceId;
 use rin_core::{
-    ClientAuth, ClientConfig, ErrorCode, MuxLimits, PaddingMode, ProfilePolicy, Session,
-    SessionEvent, TimingMode,
+    ClientAuth, ClientConfig, ErrorCode, MuxLimits, PaddingMode, ProfilePolicy, RecordLimits,
+    Session, SessionEvent, TimingMode,
 };
 use tokio::sync::mpsc;
 
 use crate::carrier::{CarrierReceiver, CarrierSender, Dialed, dial};
-use crate::config::{Config, ProfileSettings};
+use crate::config::{CarrierKind, Config, ProfileSettings};
 use crate::credentials::load_credentials;
 use crate::discovery::ServerTrust;
 use crate::error::ClientError;
 use crate::tls::TlsClient;
 
-use super::SessionHandle;
 use super::driver::{Channels, Driver};
+use super::{RECEIVE_WINDOW, STREAM_RECEIVE_WINDOW, SessionHandle};
 
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const PROTOCOL_VERSION: u16 = 0x0100;
 const CIPHER_SUITE: u16 = 1;
 const SERVICE_VERSION: u16 = 1;
-const DATAGRAM_QUEUE_DEPTH: usize = 256;
+const DATAGRAM_QUEUE_DEPTH: usize = 1024;
+const BULK_RECORD_SIZE: u32 = 65_536;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Requirements {
@@ -61,6 +62,8 @@ pub async fn connect(
         cover,
         datagrams,
     } = dial(config, trust, tls).await?;
+    let max_record_size = max_record_size(config);
+    receiver.set_limits(RecordLimits::new(max_record_size)?);
     let mut offered =
         required | FEATURE_SESSION_DRAIN | FEATURE_PADDING | FEATURE_UDP_DELIVERY_MODES;
     if datagrams.is_some() && offered & FEATURE_IP != 0 {
@@ -74,18 +77,14 @@ pub async fn connect(
         auth,
         params: client_params(
             config,
+            max_record_size,
             offered,
             datagrams.as_ref().map(|link| link.receive_limit),
         )?,
         version_min: PROTOCOL_VERSION,
         version_max: PROTOCOL_VERSION,
         cipher_suite: CIPHER_SUITE,
-        mux_limits: MuxLimits::new(
-            0,
-            0,
-            DEFAULT_INITIAL_MAX_DATA,
-            DEFAULT_INITIAL_MAX_STREAM_DATA,
-        ),
+        mux_limits: MuxLimits::new(0, 0, RECEIVE_WINDOW, STREAM_RECEIVE_WINDOW),
         idle_timeout_ms: DEFAULT_IDLE_TIMEOUT_MS,
     };
     let mut session = match (cover, &config.profile) {
@@ -233,14 +232,25 @@ async fn flush(session: &mut Session, sender: &CarrierSender) -> Result<(), Clie
     Ok(())
 }
 
+fn max_record_size(config: &Config) -> u32 {
+    let bulk = matches!(config.carrier, CarrierKind::Tls | CarrierKind::WebSocket);
+    if bulk && config.profile.is_none() {
+        BULK_RECORD_SIZE
+    } else {
+        DEFAULT_MAX_RECORD_SIZE
+    }
+}
+
 fn client_params(
     config: &Config,
+    max_record_size: u32,
     features: u64,
     max_datagram_size: Option<u32>,
 ) -> Result<Vec<u8>, ClientError> {
     let mut params = SessionParams::new();
-    params.push(Param::InitialMaxData(DEFAULT_INITIAL_MAX_DATA));
-    params.push(Param::InitMaxStrData(DEFAULT_INITIAL_MAX_STREAM_DATA));
+    params.push(Param::MaxRecordSize(max_record_size));
+    params.push(Param::InitialMaxData(RECEIVE_WINDOW));
+    params.push(Param::InitMaxStrData(STREAM_RECEIVE_WINDOW));
     params.push(Param::InitMaxStr2(0));
     params.push(Param::InitMaxStr1(0));
     if let Some(size) = max_datagram_size {

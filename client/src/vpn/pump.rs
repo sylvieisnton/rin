@@ -12,9 +12,8 @@ use crate::services::ServiceReceiver;
 use crate::session::{DatagramReceiver, DatagramSender, StreamSender};
 use crate::vpn::control::{Lease, unix_time};
 use crate::vpn::dns::resolve_domains;
-use crate::vpn::tun::Tun;
+use crate::vpn::tun::{ReceiveBatch, SendBatch, Tun};
 
-const MAX_PACKET_SIZE: usize = 65_535;
 const DOMAIN_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 const EXPIRY_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -29,37 +28,38 @@ pub(super) async fn uplink(
     mut path: Uplink<'_>,
 ) -> Result<(), ClientError> {
     let mut packet_id = 0;
-    let mut packet = vec![0; MAX_PACKET_SIZE];
+    let mut batch = ReceiveBatch::default();
     loop {
-        let length = tun
-            .receive(&mut packet)
-            .await
-            .map_err(ClientError::Tunnel)?;
-        let Some(packet) = packet.get(..length) else {
-            continue;
-        };
-        let mtu = {
-            let mut lease = lease.borrow_mut();
-            match lease.check_uplink(packet) {
-                Ok(()) => lease.mtu(),
-                Err(LeaseError::MtuExceeded) => {
-                    lease.report(|| format!("dropped a {length} byte packet above the MTU"));
-                    continue;
+        tun.receive(&mut batch).await.map_err(ClientError::Tunnel)?;
+        let mut capsules = Vec::new();
+        for packet in batch.packets() {
+            let mtu = {
+                let mut lease = lease.borrow_mut();
+                match lease.check_uplink(packet) {
+                    Ok(()) => lease.mtu(),
+                    Err(LeaseError::MtuExceeded) => {
+                        let length = packet.len();
+                        lease.report(|| format!("dropped a {length} byte packet above the MTU"));
+                        continue;
+                    }
+                    Err(_) => continue,
                 }
-                Err(_) => continue,
+            };
+            match &path {
+                Uplink::Capsules(_) => {
+                    let delivery = lease.borrow().delivery();
+                    Capsule::Packet(packet).encode(&mut capsules, delivery, mtu)?;
+                }
+                Uplink::Datagrams(sender) => {
+                    send_datagrams(sender, lease, packet_id, packet, mtu);
+                    packet_id += 1;
+                }
             }
-        };
-        match &mut path {
-            Uplink::Capsules(sender) => {
-                let delivery = lease.borrow().delivery();
-                let mut capsule = Vec::new();
-                Capsule::Packet(packet).encode(&mut capsule, delivery, mtu)?;
-                sender.send(capsule).await?;
-            }
-            Uplink::Datagrams(sender) => {
-                send_datagrams(sender, lease, packet_id, packet, mtu);
-                packet_id += 1;
-            }
+        }
+        if let Uplink::Capsules(sender) = &mut path
+            && !capsules.is_empty()
+        {
+            sender.send(capsules).await?;
         }
     }
 }
@@ -102,17 +102,20 @@ pub(super) async fn downlink(
         (lease.delivery(), lease.mtu())
     };
     let mut capsules = CapsuleReader::new(delivery, mtu)?;
+    let mut batch = SendBatch::default();
     while let Some(data) = receiver.receive().await? {
         let mut input = data.as_slice();
         while !input.is_empty() {
-            let mut deliver = None;
             match capsules.next_capsule(&mut input) {
                 Ok(Some(Capsule::Packet(packet))) => {
                     if lease.borrow().check_downlink(packet).is_ok() {
-                        deliver = Some(packet.to_vec());
+                        batch.push(packet);
                     }
                 }
-                Ok(Some(Capsule::Control(control))) => lease.borrow_mut().apply(control)?,
+                Ok(Some(Capsule::Control(control))) => {
+                    flush(tun, lease, &mut batch).await;
+                    lease.borrow_mut().apply(control)?;
+                }
                 Ok(None) => {}
                 Err(error) if error.is_packet_error() => {
                     lease
@@ -122,14 +125,11 @@ pub(super) async fn downlink(
                 Err(error) => return Err(error.into()),
             }
             capsules.set_mtu(lease.borrow().mtu())?;
-            if let Some(packet) = deliver
-                && let Err(error) = tun.send(&packet).await
-            {
-                lease
-                    .borrow_mut()
-                    .report(|| format!("cannot write to the tunnel interface: {error}"));
+            if batch.is_full() {
+                flush(tun, lease, &mut batch).await;
             }
         }
+        flush(tun, lease, &mut batch).await;
     }
     capsules.finish()?;
     Err(ClientError::TunnelClosed)
@@ -144,27 +144,42 @@ pub(super) async fn datagram_downlink(
         return std::future::pending().await;
     };
     let mut reassembler = IpReassembler::default();
-    while let Some(payload) = receiver.receive().await {
-        let mtu = lease.borrow().mtu();
-        match reassembler.receive(&payload, mtu, true, Instant::now()) {
-            Ok(Some(packet)) => {
-                if lease.borrow().check_downlink(&packet).is_ok()
-                    && let Err(error) = tun.send(&packet).await
-                {
+    let mut batch = SendBatch::default();
+    while let Some(mut payload) = receiver.receive().await {
+        loop {
+            let mtu = lease.borrow().mtu();
+            match reassembler.receive(&payload, mtu, true, Instant::now()) {
+                Ok(Some(packet)) => {
+                    if lease.borrow().check_downlink(&packet).is_ok() {
+                        batch.push(&packet);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
                     lease
                         .borrow_mut()
-                        .report(|| format!("cannot write to the tunnel interface: {error}"));
+                        .report(|| format!("dropped a datagram from the relay: {error:?}"));
                 }
             }
-            Ok(None) => {}
-            Err(error) => {
-                lease
-                    .borrow_mut()
-                    .report(|| format!("dropped a datagram from the relay: {error:?}"));
+            if batch.is_full() {
+                break;
             }
+            let Some(next) = receiver.try_receive() else {
+                break;
+            };
+            payload = next;
         }
+        flush(tun, lease, &mut batch).await;
     }
     Err(ClientError::SessionClosed)
+}
+
+async fn flush(tun: &Tun, lease: &RefCell<Lease>, batch: &mut SendBatch) {
+    if let Err(error) = tun.send(batch).await {
+        lease
+            .borrow_mut()
+            .report(|| format!("cannot write to the tunnel interface: {error}"));
+    }
 }
 
 pub(super) async fn refresh_exclusions(

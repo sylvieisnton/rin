@@ -51,6 +51,10 @@ impl DatagramReceiver {
     pub async fn receive(&mut self) -> Option<Vec<u8>> {
         self.incoming.recv().await
     }
+
+    pub(crate) fn try_receive(&mut self) -> Option<Vec<u8>> {
+        self.incoming.try_recv().ok()
+    }
 }
 
 impl Drop for DatagramReceiver {

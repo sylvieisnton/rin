@@ -4,7 +4,7 @@ use crate::mux::{MuxError, StreamId};
 use crate::service::ServiceId;
 use crate::varint;
 
-use super::{Session, SessionError, SessionState};
+use super::{Session, SessionError, SessionState, Transmit};
 
 impl Session {
     pub fn open_bidi(&mut self) -> Result<StreamId, SessionError> {
@@ -35,6 +35,10 @@ impl Session {
             .ok_or(SessionError::WrongState { state: self.state })?
             .send_capacity(stream_id)
             .map_err(SessionError::Mux)
+    }
+
+    pub fn data_payload_limit(&self, stream_id: StreamId) -> usize {
+        super::data_budget(stream_id.value(), self.data_frame_budget())
     }
 
     pub fn send_data(
@@ -189,12 +193,11 @@ impl Session {
             .send_cipher
             .as_mut()
             .ok_or(SessionError::WrongState { state: self.state })?;
-        let mut record = Vec::new();
-        let generation = cipher.encrypt_key_update(&mut record)?;
+        let (job, generation) = cipher.prepare_key_update()?;
         if let (Some(datagrams), Some(epoch)) = (&mut self.datagrams, next_epoch) {
             datagrams.advance_send(epoch);
         }
-        self.outbound.push_back(record);
+        self.outbound.push_back(Transmit::Seal(job));
         Ok(generation)
     }
 

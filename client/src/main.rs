@@ -98,7 +98,7 @@ fn probe(path: &Path) -> Result<(), ClientError> {
     let config = Config::load(path)?;
     load_credentials(&config.auth)?;
     let tls = tls_client(&config)?;
-    let runtime = Builder::new_current_thread()
+    let runtime = Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(ClientError::Runtime)?;
@@ -127,7 +127,7 @@ fn tunnel(path: &Path) -> Result<(), ClientError> {
     if !vpn.groups.is_empty() {
         requirements.features |= FEATURE_IP_MULTICAST;
     }
-    let runtime = Builder::new_current_thread()
+    let runtime = Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(ClientError::Runtime)?;
@@ -187,7 +187,7 @@ fn passthrough(
         services: vec![service],
         ..Requirements::default()
     };
-    let runtime = Builder::new_current_thread()
+    let runtime = Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(ClientError::Runtime)?;

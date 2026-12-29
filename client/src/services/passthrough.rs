@@ -21,7 +21,7 @@ use super::{Destination, connect_tcp, connect_udp, require_service};
 
 pub const MAX_UDP_ASSOCIATIONS: usize = 16;
 const UDP_QUEUE_LENGTH: usize = 64;
-const COPY_BUFFER_SIZE: usize = 16_384;
+const COPY_BUFFER_SIZE: usize = 65_536;
 
 pub struct TcpAdapter {
     session: Arc<SessionHandle>,

@@ -145,7 +145,7 @@ impl Session {
             self.install_shaping(policy.shaping().clone(), local.max_record_size())?;
         }
         let own_finished = verify_data(&traffic.s2c, &transcript)?;
-        self.queue_protected(RecordType::FINISHED, &own_finished)?;
+        self.queue_protected(RecordType::FINISHED, own_finished.to_vec())?;
         self.state = SessionState::WaitFinished;
         Ok(())
     }
@@ -402,7 +402,7 @@ impl Session {
                 }
                 if self.role == Role::Client {
                     let own_finished = verify_data(&traffic.c2s, &self.transcript)?;
-                    self.queue_protected(RecordType::FINISHED, &own_finished)?;
+                    self.queue_protected(RecordType::FINISHED, own_finished.to_vec())?;
                 }
                 self.state = SessionState::Established;
                 if self.reject_profile {
@@ -433,51 +433,68 @@ impl Session {
             .ok_or(SessionError::WrongState { state: self.state })?
             .open(record)?;
         match opened {
-            OpenedRecord::Payload { ty, plaintext } if ty.is_application() => {
-                if let Some(recv_shaper) = self.recv_shaper.as_mut() {
-                    recv_shaper.observe_received(plaintext.len());
-                }
-                for frame in frames(&plaintext) {
-                    let frame = frame?;
-                    let event = self
-                        .mux
-                        .as_mut()
-                        .ok_or(SessionError::WrongState { state: self.state })?
-                        .receive_frame(frame)
-                        .map(SessionEvent::from_mux)?;
-                    match &event {
-                        SessionEvent::ConnectionClose { .. } => {
-                            self.datagrams = None;
-                            self.state = SessionState::Closed;
-                        }
-                        SessionEvent::StreamReset { stream_id, .. } => {
-                            self.retire_datagram_stream(*stream_id);
-                        }
-                        SessionEvent::StreamData {
-                            stream_id,
-                            fin: true,
-                            ..
-                        } => {
-                            self.retire_finished_datagram_stream(*stream_id);
-                        }
-                        SessionEvent::GoAway { .. } if self.state == SessionState::Established => {
-                            self.state = SessionState::Draining;
-                        }
-                        _ => {}
-                    }
-                    events.push(event);
-                }
-                Ok(())
+            OpenedRecord::Payload { ty, plaintext } => {
+                self.receive_application(ty, &plaintext, events)
             }
-            OpenedRecord::Payload { ty, .. } => Err(SessionError::UnexpectedRecordType(ty.to_u8())),
-            OpenedRecord::KeyUpdate { generation } => {
-                if let Some(datagrams) = &mut self.datagrams {
-                    datagrams.advance_receive(Instant::now())?;
-                }
-                events.push(SessionEvent::KeyUpdate { generation });
-                Ok(())
-            }
+            OpenedRecord::KeyUpdate { generation } => self.receive_key_update(generation, events),
         }
+    }
+
+    pub(super) fn receive_application(
+        &mut self,
+        ty: RecordType,
+        plaintext: &[u8],
+        events: &mut Vec<SessionEvent>,
+    ) -> Result<(), SessionError> {
+        if !ty.is_application() {
+            return Err(SessionError::UnexpectedRecordType(ty.to_u8()));
+        }
+        if let Some(recv_shaper) = self.recv_shaper.as_mut() {
+            recv_shaper.observe_received(plaintext.len());
+        }
+        for frame in frames(plaintext) {
+            let frame = frame?;
+            let event = self
+                .mux
+                .as_mut()
+                .ok_or(SessionError::WrongState { state: self.state })?
+                .receive_frame(frame)
+                .map(SessionEvent::from_mux)?;
+            match &event {
+                SessionEvent::ConnectionClose { .. } => {
+                    self.datagrams = None;
+                    self.state = SessionState::Closed;
+                }
+                SessionEvent::StreamReset { stream_id, .. } => {
+                    self.retire_datagram_stream(*stream_id);
+                }
+                SessionEvent::StreamData {
+                    stream_id,
+                    fin: true,
+                    ..
+                } => {
+                    self.retire_finished_datagram_stream(*stream_id);
+                }
+                SessionEvent::GoAway { .. } if self.state == SessionState::Established => {
+                    self.state = SessionState::Draining;
+                }
+                _ => {}
+            }
+            events.push(event);
+        }
+        Ok(())
+    }
+
+    pub(super) fn receive_key_update(
+        &mut self,
+        generation: u32,
+        events: &mut Vec<SessionEvent>,
+    ) -> Result<(), SessionError> {
+        if let Some(datagrams) = &mut self.datagrams {
+            datagrams.advance_receive(Instant::now())?;
+        }
+        events.push(SessionEvent::KeyUpdate { generation });
+        Ok(())
     }
 
     pub(super) fn queue_client_hello(&mut self) -> Result<(), SessionError> {

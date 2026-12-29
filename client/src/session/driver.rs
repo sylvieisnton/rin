@@ -4,33 +4,34 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Bound;
+use std::sync::Arc;
 use std::time::Duration;
 
-use rin_core::params::{DEFAULT_INITIAL_MAX_DATA, DEFAULT_INITIAL_MAX_STREAM_DATA};
 use rin_core::service::{DeliveryMode, ServiceId};
 use rin_core::{
-    CarrierError, ErrorCode, IpDelivery, IpFlow, MuxError, Session, SessionError, SessionEvent,
-    StreamId, varint,
+    CarrierError, ErrorCode, IpDelivery, IpFlow, MuxError, ReceivedRecord, SecureError, Session,
+    SessionError, SessionEvent, StreamId, Transmit, varint,
 };
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::{JoinError, JoinHandle};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::carrier::{CLOSE_TIMEOUT, CarrierReceiver, CarrierSender, DatagramLink};
 use crate::error::ClientError;
 
 use super::datagram::{FlowKind, Outgoing, Registered};
-use super::stream::{Incoming, StreamReceiver, StreamSender};
+use super::stream::{Failure, Incoming, Reservation, SendWindow, StreamReceiver, StreamSender};
+use super::{RECEIVE_WINDOW, STREAM_RECEIVE_WINDOW};
 
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
-const WRITE_CHUNK_SIZE: usize = 65_536;
-const CONNECTION_CREDIT_THRESHOLD: u64 = DEFAULT_INITIAL_MAX_DATA / 4;
-const STREAM_CREDIT_THRESHOLD: u64 = DEFAULT_INITIAL_MAX_STREAM_DATA / 4;
+const PIPELINE_DEPTH: usize = 16;
+const CONNECTION_CREDIT_THRESHOLD: u64 = RECEIVE_WINDOW / 4;
+const STREAM_CREDIT_THRESHOLD: u64 = STREAM_RECEIVE_WINDOW / 4;
 const MIN_TICK: Duration = Duration::from_millis(50);
 const MAX_TICK: Duration = Duration::from_secs(1);
 const FLOW_QUEUE_DEPTH: usize = 256;
 const GENERATION_HEADROOM: usize = 3;
 
-type Completion = oneshot::Sender<Result<(), ClientError>>;
 type Opened = oneshot::Sender<Result<(StreamSender, StreamReceiver), ClientError>>;
 
 pub(super) enum Command {
@@ -42,7 +43,7 @@ pub(super) enum Command {
         stream_id: StreamId,
         data: Vec<u8>,
         fin: bool,
-        done: Completion,
+        reservation: Reservation,
     },
     Reset {
         stream_id: StreamId,
@@ -72,13 +73,58 @@ struct PendingWrite {
     data: Vec<u8>,
     offset: usize,
     fin: bool,
-    done: Completion,
+    reservation: Reservation,
+}
+
+enum Sealing {
+    Ready(Vec<u8>),
+    Working(JoinHandle<Result<Vec<u8>, SecureError>>),
+}
+
+impl Sealing {
+    fn new(transmit: Transmit) -> Self {
+        match transmit {
+            Transmit::Ready(record) => Self::Ready(record),
+            Transmit::Seal(job) => Self::Working(tokio::spawn(async move { job.seal() })),
+        }
+    }
+
+    async fn record(&mut self) -> Result<Vec<u8>, SessionError> {
+        match self {
+            Self::Ready(record) => Ok(std::mem::take(record)),
+            Self::Working(task) => joined(task.await),
+        }
+    }
+}
+
+type Opening = JoinHandle<Result<ReceivedRecord, SecureError>>;
+
+fn joined<T>(result: Result<Result<T, SecureError>, JoinError>) -> Result<T, SessionError> {
+    match result {
+        Ok(result) => Ok(result?),
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
+}
+
+async fn next_sealed(sealing: Option<&mut Sealing>) -> Result<Vec<u8>, SessionError> {
+    match sealing {
+        Some(sealing) => sealing.record().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn next_opened(opening: Option<&mut Opening>) -> Result<ReceivedRecord, SessionError> {
+    match opening {
+        Some(task) => joined(task.await),
+        None => std::future::pending().await,
+    }
 }
 
 struct Stream {
     incoming: Option<mpsc::UnboundedSender<Incoming>>,
     prefix: Option<Vec<u8>>,
-    write: Option<PendingWrite>,
+    writes: VecDeque<PendingWrite>,
+    window: Arc<SendWindow>,
     sender_open: bool,
     send_reset: bool,
     stopped: Option<ErrorCode>,
@@ -93,7 +139,7 @@ impl Stream {
             self.send_reset = true;
             self.pending_reset = Some(code);
         }
-        self.write = None;
+        self.writes.clear();
     }
 }
 
@@ -156,6 +202,11 @@ pub(super) struct Driver {
     flows: HashMap<u64, mpsc::Sender<Vec<u8>>>,
     streams: BTreeMap<StreamId, Stream>,
     opening: VecDeque<(ServiceId, Opened)>,
+    sealing: VecDeque<Sealing>,
+    sealed: Option<Vec<u8>>,
+    decrypting: VecDeque<Opening>,
+    receive_ended: Option<ClientError>,
+    gathered: Vec<u8>,
     unsent: Option<StreamId>,
     cursor: StreamId,
     pong: Option<u64>,
@@ -200,6 +251,11 @@ impl Driver {
             flows: HashMap::new(),
             streams: BTreeMap::new(),
             opening: VecDeque::new(),
+            sealing: VecDeque::new(),
+            sealed: None,
+            decrypting: VecDeque::new(),
+            receive_ended: None,
+            gathered: Vec::new(),
             unsent: None,
             cursor: StreamId::new(0),
             pong: None,
@@ -237,14 +293,56 @@ impl Driver {
                 return Ending::failed(error);
             }
             let delay = self.session.next_send_delay();
-            if self.drain_deadline.is_some() && self.streams.is_empty() && delay.is_none() {
+            if self.drain_deadline.is_some()
+                && self.streams.is_empty()
+                && self.sealing.is_empty()
+                && self.sealed.is_none()
+                && delay.is_none()
+            {
                 return Ending::close(ErrorCode::NONE, Ok(()));
+            }
+            if self.decrypting.is_empty()
+                && let Some(error) = self.receive_ended.take()
+            {
+                return Ending::abort(error);
             }
 
             let outcome = tokio::select! {
-                received = self.receiver.receive() => match received {
-                    Ok(Some(record)) => self.receive(&record),
-                    Ok(None) => return Ending::abort(ClientError::CarrierClosed),
+                received = self.receiver.receive(),
+                    if self.receive_ended.is_none() && self.decrypting.len() < PIPELINE_DEPTH =>
+                {
+                    match received {
+                        Ok(Some(record)) => self.receive(record).map(|()| None),
+                        Ok(None) => {
+                            self.receive_ended = Some(ClientError::CarrierClosed);
+                            Ok(None)
+                        }
+                        Err(error) => {
+                            self.receive_ended = Some(error);
+                            Ok(None)
+                        }
+                    }
+                }
+                opened = next_opened(self.decrypting.front_mut()), if !self.decrypting.is_empty() => {
+                    self.decrypting.pop_front();
+                    opened.and_then(|record| self.apply(record))
+                }
+                record = next_sealed(self.sealing.front_mut()),
+                    if self.sealed.is_none() && !self.sealing.is_empty() =>
+                {
+                    self.sealing.pop_front();
+                    record.map(|record| {
+                        self.sealed = Some(record);
+                        None
+                    })
+                }
+                permit = self.sender.reserve(), if self.sealed.is_some() => match permit {
+                    Ok(permit) => {
+                        if let Some(record) = self.sealed.take() {
+                            permit.send(record);
+                        }
+                        Ok(None)
+                    }
                     Err(error) => return Ending::abort(error),
                 },
                 command = self.commands.recv() => match command {
@@ -263,15 +361,6 @@ impl Driver {
                         Ok(None)
                     }
                 },
-                permit = self.sender.reserve(), if delay == Some(Duration::ZERO) => match permit {
-                    Ok(permit) => self.session.poll_transmit().map(|record| {
-                        if let Some(record) = record {
-                            permit.send(record);
-                        }
-                        None
-                    }),
-                    Err(error) => return Ending::abort(error),
-                },
                 () = tokio::time::sleep(delay.unwrap_or_default()),
                     if delay.is_some_and(|delay| !delay.is_zero()) => Ok(None),
                 _ = tick.tick() => self.tick(),
@@ -289,6 +378,8 @@ impl Driver {
             mut session,
             sender,
             mut receiver,
+            sealing,
+            sealed,
             ..
         } = self;
         let mut result = ending.result;
@@ -296,6 +387,12 @@ impl Driver {
             && session.is_established()
         {
             let flushed = tokio::time::timeout(CLOSE_TIMEOUT, async {
+                if let Some(record) = sealed {
+                    sender.send(record).await?;
+                }
+                for mut pending in sealing {
+                    sender.send(pending.record().await?).await?;
+                }
                 session.close(code, &[])?;
                 while let Some(record) = session.poll_transmit()? {
                     sender.send(record).await?;
@@ -314,9 +411,16 @@ impl Driver {
         }
     }
 
-    fn receive(&mut self, record: &[u8]) -> Result<Option<Ending>, SessionError> {
+    fn receive(&mut self, record: Vec<u8>) -> Result<(), SessionError> {
         self.last_receive = Instant::now();
-        for event in self.session.receive(record)? {
+        let job = self.session.prepare_receive(record)?;
+        self.decrypting
+            .push_back(tokio::spawn(async move { job.open() }));
+        Ok(())
+    }
+
+    fn apply(&mut self, record: ReceivedRecord) -> Result<Option<Ending>, SessionError> {
+        for event in self.session.receive_opened(record)? {
             if let Some(ending) = self.event(event)? {
                 return Ok(Some(ending));
             }
@@ -362,9 +466,7 @@ impl Driver {
             SessionEvent::StopSending { stream_id, code } => {
                 if let Some(stream) = self.streams.get_mut(&stream_id) {
                     stream.stopped = Some(code);
-                    if let Some(write) = stream.write.take() {
-                        let _ = write.done.send(Err(ClientError::StreamReset { code }));
-                    }
+                    stream.window.fail(Failure::Reset(code));
                     stream.schedule_reset(code);
                     self.settle(stream_id)?;
                 } else {
@@ -399,8 +501,8 @@ impl Driver {
                 stream_id,
                 data,
                 fin,
-                done,
-            } => self.write(stream_id, data, fin, done),
+                reservation,
+            } => self.write(stream_id, data, fin, reservation),
             Command::Reset { stream_id, code } => {
                 if let Some(stream) = self.streams.get_mut(&stream_id) {
                     stream.sender_open = false;
@@ -515,33 +617,27 @@ impl Driver {
         Ok(())
     }
 
-    fn write(&mut self, stream_id: StreamId, mut data: Vec<u8>, fin: bool, done: Completion) {
+    fn write(&mut self, stream_id: StreamId, data: Vec<u8>, fin: bool, reservation: Reservation) {
         let Some(stream) = self.streams.get_mut(&stream_id) else {
-            let _ = done.send(Err(if self.drain_deadline.is_some() {
-                ClientError::Draining
+            reservation.fail(if self.drain_deadline.is_some() {
+                Failure::Draining
             } else {
-                ClientError::SessionClosed
-            }));
+                Failure::Closed
+            });
             return;
         };
         if fin {
             stream.sender_open = false;
         }
         if let Some(code) = stream.stopped {
-            let _ = done.send(Err(ClientError::StreamReset { code }));
+            reservation.fail(Failure::Reset(code));
             return;
         }
-        let mut offset = 0;
-        if let Some(mut earlier) = stream.write.take() {
-            earlier.data.append(&mut data);
-            data = earlier.data;
-            offset = earlier.offset;
-        }
-        stream.write = Some(PendingWrite {
+        stream.writes.push_back(PendingWrite {
             data,
-            offset,
+            offset: 0,
             fin,
-            done,
+            reservation,
         });
     }
 
@@ -549,14 +645,25 @@ impl Driver {
         if !self.session.is_established() {
             return Ok(());
         }
-        while self.session.next_send_delay().is_none() {
-            if let Some(nonce) = self.pong.take() {
-                self.session.pong(nonce)?;
-                continue;
-            }
-            self.open_streams()?;
-            if !self.admit()? {
-                break;
+        loop {
+            match self.session.next_send_delay() {
+                None => {
+                    if let Some(nonce) = self.pong.take() {
+                        self.session.pong(nonce)?;
+                        continue;
+                    }
+                    self.open_streams()?;
+                    if !self.admit()? {
+                        break;
+                    }
+                }
+                Some(delay) if delay.is_zero() && self.sealing.len() < PIPELINE_DEPTH => {
+                    let Some(transmit) = self.session.poll_transmit_job()? else {
+                        break;
+                    };
+                    self.sealing.push_back(Sealing::new(transmit));
+                }
+                Some(_) => break,
             }
         }
         Ok(())
@@ -592,12 +699,14 @@ impl Driver {
                 Err(error) => return Err(error),
             };
             let (incoming, received) = mpsc::unbounded_channel();
+            let window = SendWindow::new();
             self.streams.insert(
                 stream_id,
                 Stream {
                     incoming: Some(incoming),
                     prefix: Some(prefix),
-                    write: None,
+                    writes: VecDeque::new(),
+                    window: Arc::clone(&window),
                     sender_open: true,
                     send_reset: false,
                     stopped: None,
@@ -608,7 +717,7 @@ impl Driver {
             );
             self.unsent = Some(stream_id);
             let _ = reply.send(Ok((
-                StreamSender::new(stream_id, commands.clone()),
+                StreamSender::new(stream_id, commands.clone(), window),
                 StreamReceiver::new(stream_id, commands, received),
             )));
         }
@@ -621,7 +730,7 @@ impl Driver {
             .streams
             .range(after)
             .chain(self.streams.range(..=self.cursor))
-            .filter(|(_, stream)| stream.prefix.is_some() || stream.write.is_some())
+            .filter(|(_, stream)| stream.prefix.is_some() || !stream.writes.is_empty())
             .map(|(stream_id, _)| *stream_id)
             .collect();
         for stream_id in ready {
@@ -647,21 +756,31 @@ impl Driver {
             stream.prefix = None;
             self.unsent = None;
         } else {
-            let Some(write) = stream.write.as_mut() else {
+            let limit = capacity.min(self.session.data_payload_limit(stream_id));
+            let queued = stream.writes.len();
+            let Some(write) = stream.writes.front_mut() else {
                 return Ok(false);
             };
             let remaining = write.data.len() - write.offset;
-            let length = remaining.min(capacity).min(WRITE_CHUNK_SIZE);
-            if length == 0 && remaining != 0 {
+            if limit == 0 && remaining != 0 {
                 return Ok(false);
             }
-            let last = length == remaining;
-            let end = write.offset + length;
-            self.session
-                .send_data(stream_id, &write.data[write.offset..end], write.fin && last)?;
-            write.offset = end;
-            if last && let Some(write) = stream.write.take() {
-                let _ = write.done.send(Ok(()));
+            if remaining >= limit || queued == 1 {
+                let length = remaining.min(limit);
+                let last = length == remaining;
+                let end = write.offset + length;
+                self.session.send_data(
+                    stream_id,
+                    &write.data[write.offset..end],
+                    write.fin && last,
+                )?;
+                write.offset = end;
+                if last && let Some(write) = stream.writes.pop_front() {
+                    write.reservation.release();
+                }
+            } else {
+                let fin = gather(&mut stream.writes, &mut self.gathered, limit);
+                self.session.send_data(stream_id, &self.gathered, fin)?;
             }
         }
         self.settle(stream_id)?;
@@ -681,7 +800,7 @@ impl Driver {
         if let Some(code) = stream.pending_stop.take() {
             self.session.stop_sending(stream_id, code)?;
         }
-        if !stream.sender_open && stream.incoming.is_none() && stream.write.is_none() {
+        if !stream.sender_open && stream.incoming.is_none() && stream.writes.is_empty() {
             self.streams.remove(&stream_id);
         }
         Ok(())
@@ -707,9 +826,7 @@ impl Driver {
             if let Some(incoming) = stream.incoming {
                 let _ = incoming.send(Incoming::Reset(ErrorCode::SHUTTING_DOWN));
             }
-            if let Some(write) = stream.write {
-                let _ = write.done.send(Err(ClientError::Draining));
-            }
+            stream.window.fail(Failure::Draining);
             if stream.prefix.is_some() {
                 self.unsent = None;
             } else if !stream.send_reset {
@@ -749,11 +866,32 @@ impl Driver {
         }
         if self.cover_interval_ms != 0 {
             let elapsed = u64::try_from((now - self.started).as_millis()).unwrap_or(u64::MAX);
-            let idle = self.streams.values().all(|stream| stream.write.is_none());
+            let idle = self.streams.values().all(|stream| stream.writes.is_empty());
             self.session.cover_traffic(elapsed, idle)?;
         }
         Ok(None)
     }
+}
+
+fn gather(writes: &mut VecDeque<PendingWrite>, gathered: &mut Vec<u8>, limit: usize) -> bool {
+    gathered.clear();
+    let mut fin = false;
+    while gathered.len() < limit {
+        let Some(write) = writes.front_mut() else {
+            break;
+        };
+        let end = write.data.len().min(write.offset + limit - gathered.len());
+        gathered.extend_from_slice(&write.data[write.offset..end]);
+        write.offset = end;
+        if end < write.data.len() {
+            break;
+        }
+        fin = write.fin;
+        if let Some(write) = writes.pop_front() {
+            write.reservation.release();
+        }
+    }
+    fin
 }
 
 async fn receive_datagram(receiver: Option<&mut mpsc::Receiver<Vec<u8>>>) -> Option<Vec<u8>> {

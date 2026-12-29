@@ -25,6 +25,7 @@ pub enum SessionError {
     UnofferedFeatures,
     ServerSignature,
     InvalidFinished,
+    OutOfOrder,
     FrameTooLarge { size: usize, limit: usize },
     Record(RecordError),
     Handshake(HandshakeError),

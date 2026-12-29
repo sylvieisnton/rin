@@ -23,7 +23,7 @@ use crate::tls::TlsClient;
 pub const DIAL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const SEND_QUEUE_DEPTH: usize = 32;
-const READ_CHUNK_SIZE: usize = 16_384;
+const READ_CHUNK_SIZE: usize = 65_536;
 const DATAGRAM_QUEUE_DEPTH: usize = 256;
 
 const RESERVED_HEADERS: [&str; 6] = [
