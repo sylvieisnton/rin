@@ -299,6 +299,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rin-client"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "rin-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rin-core"
 version = "0.1.0"
 dependencies = [
