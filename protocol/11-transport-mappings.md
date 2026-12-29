@@ -42,7 +42,7 @@ This OPTIONAL mapping runs over one full-duplex HTTPS POST with `h2-stream` (pro
 | --- | --- | --- |
 | Direct | IP (0x03) | Rin relay |
 | Upstream VPN | IP (0x03) | Rin relay, with a separate VPN from relay to upstream gateway |
-| Passthrough | TCP (0x01) or UDP (0x02) | External VPN server chosen by the user |
+| Passthrough | TCP (0x01) or UDP (0x02) | External VPN server chosen by the user (section 11.7) |
 
 RIN-SEC protects only the client-to-relay hop. In both IP modes the relay can read the IP packets. In passthrough mode, confidentiality beyond the relay depends on the inner VPN, while the relay still sees destinations and traffic sizes. Clients MUST NOT switch modes automatically.
 
@@ -51,7 +51,7 @@ RIN-SEC protects only the client-to-relay hop. In both IP modes the relay can re
 1. Use the configured HTTPS endpoint or the verified profile 2 path on the discovery origin (sections 4 and 5.12). Both endpoints MUST be configured for this POST mapping. The client MUST validate the TLS server certificate for the origin and negotiate `h2` over TLS 1.3. Failure aborts setup locally before POST, and the client MUST NOT retry over another transport.
 2. Send POST to the endpoint's authority and path with the request body left open. For an accepted POST, the server MUST send final status 200 with the response body open before waiting for `CLIENT_HELLO`. Neither side MAY buffer the full body before forwarding bytes. Both MUST omit `Content-Length` and `Content-Encoding`. The server MUST reject either header on the request with HTTP 400. The client MUST cancel the HTTP stream (`RST_STREAM` with `CANCEL`) if either header appears in the final response or if the final status is not 200, and MUST NOT follow redirects or replay the POST.
 3. After 200, run section 6 with the token and proof of possession inside RIN-SEC. The client MUST offer only profile 2 and require its authenticated selection (section 5.4). HTTP success grants no IP access.
-4. For passthrough, proceed to section 11.6.4. For either IP mode, require the negotiated `IP` bit (0x0001) and advertised IP service (section 8). If either is missing, fail locally with `UNSUPPORTED` without opening a service stream. Request the exact granted `LEASE` and `DELIVERY` = `RELIABLE` (1) per section 9.4. This mapping has no datagram carrier, so a datagram-only request fails on the service stream with `UNSUPPORTED` (section 9.1).
+4. For passthrough, proceed to section 11.7. For either IP mode, require the negotiated `IP` bit (0x0001) and advertised IP service (section 8). If either is missing, fail locally with `UNSUPPORTED` without opening a service stream. Request the exact granted `LEASE` and `DELIVERY` = `RELIABLE` (1) per section 9.4. This mapping has no datagram carrier, so a datagram-only request fails on the service stream with `UNSUPPORTED` (section 9.1).
 
 ### 11.6.2 Packet transfer and teardown
 
@@ -71,9 +71,13 @@ The client selects the gateway policy by exact `LEASE` name from trusted configu
 
 After checking the lease grant and availability, the relay MUST confirm that the upstream tunnel is up and can carry the assigned address families and MTU before sending OK, otherwise it returns a service ERROR with `DESTINATION_UNREACHABLE`. Section 10 filtering and isolation apply in both directions. The relay MUST bind forwarding to that tunnel and MUST NOT fall back to another route even during tunnel failure. On tunnel loss, discard queued packets, reset each affected IP stream with `DESTINATION_UNREACHABLE`, and release its lease while other leases continue.
 
-### 11.6.4 External VPN passthrough
+## 11.7 External VPN passthrough
 
-The user's VPN client passes its server host, port, and transport to a Rin client adapter. The adapter MUST keep connectivity to the HTTPS peer outside the inner VPN. The inner VPN handles its own authentication, addresses, MTU, DNS, and routes, and no Rin IP lease or IP feature is REQUIRED.
+Passthrough is for a VPN that the local network blocks, either by destination (such as a blocked domain name or address) or by protocol. The local network sees only the Rin carrier, and the relay connects to the VPN server. It does not help when the relay or its carrier is itself blocked (section 5.10).
+
+Passthrough MAY run over any carrier in this section; it does not require HTTPS or a camouflage profile. When it runs over the HTTPS POST mapping, sections 11.6.1 and 11.6.2 govern establishment, record transfer, and closure.
+
+The user's VPN client passes its server host, port, and transport to a Rin client adapter. The adapter MUST send a DNS name to the relay as a name (section 9.2) and MUST NOT resolve it locally, so that local DNS blocking does not apply. The adapter MUST keep connectivity to the relay outside the inner VPN. The inner VPN handles its own authentication, addresses, MTU, DNS, and routes, and no Rin IP lease or IP feature is REQUIRED.
 
 Passthrough requires the advertised socket service and, for UDP, the negotiated `UDP_DELIVERY_MODES` bit (0x0008). If absent, fail locally with `UNSUPPORTED` before opening a stream. The relay MUST enforce section 6 socket authorization and section 9 destination checks. An IP grant alone never authorizes a socket, and policy rejection returns `POLICY_BLOCKED` on the service stream. The adapter MUST wait for service OK before forwarding VPN traffic.
 

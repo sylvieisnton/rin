@@ -10,7 +10,7 @@ use brotli_decompressor::Decompressor;
 use btls::ssl::{
     CertificateCompressionAlgorithm, CertificateCompressor, SslConnector, SslMethod, SslVersion,
 };
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream, lookup_host};
 use tokio_btls::SslStream;
 
 use crate::browser::{CIPHER_LIST, CURVES_LIST, SIGNATURE_ALGORITHMS};
@@ -56,6 +56,7 @@ impl CertificateCompressor for Brotli {
 #[derive(Clone)]
 pub struct TlsClient {
     connector: SslConnector,
+    interface: Option<String>,
 }
 
 impl TlsClient {
@@ -76,7 +77,12 @@ impl TlsClient {
         }
         Ok(Self {
             connector: builder.build(),
+            interface: None,
         })
+    }
+
+    pub fn bind_interface(&mut self, interface: String) {
+        self.interface = Some(interface);
     }
 
     pub async fn connect(
@@ -94,7 +100,10 @@ impl TlsClient {
         }
         let ssl = configuration.into_ssl(host)?;
 
-        let mut stream = SslStream::new(ssl, connect_tcp(host, port).await?)?;
+        let mut stream = SslStream::new(
+            ssl,
+            connect_tcp(host, port, self.interface.as_deref()).await?,
+        )?;
         Pin::new(&mut stream).connect().await?;
         if stream.ssl().version2() != Some(SslVersion::TLS1_3) {
             return Err(ClientError::TlsVersion);
@@ -107,17 +116,42 @@ pub async fn connect_plaintext(endpoint: &Endpoint) -> Result<TcpStream, ClientE
     if !endpoint.is_loopback() {
         return Err(ClientError::PlaintextNotLoopback);
     }
-    connect_tcp(endpoint.host(), endpoint.port()).await
+    connect_tcp(endpoint.host(), endpoint.port(), None).await
 }
 
-async fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, ClientError> {
+async fn connect_tcp(
+    host: &str,
+    port: u16,
+    interface: Option<&str>,
+) -> Result<TcpStream, ClientError> {
     let connect_error = |error| ClientError::Connect {
         host: host.to_owned(),
         error,
     };
-    let stream = TcpStream::connect((host, port))
-        .await
-        .map_err(connect_error)?;
+    let stream = match interface {
+        Some(interface) => connect_bound(host, port, interface).await,
+        None => TcpStream::connect((host, port)).await,
+    }
+    .map_err(connect_error)?;
     stream.set_nodelay(true).map_err(connect_error)?;
     Ok(stream)
+}
+
+async fn connect_bound(host: &str, port: u16, interface: &str) -> io::Result<TcpStream> {
+    let mut failure = io::Error::from(io::ErrorKind::AddrNotAvailable);
+    for address in lookup_host((host, port)).await? {
+        let socket = if address.is_ipv4() {
+            TcpSocket::new_v4()?
+        } else {
+            TcpSocket::new_v6()?
+        };
+        if !address.ip().is_loopback() {
+            socket.bind_device(Some(interface.as_bytes()))?;
+        }
+        match socket.connect(address).await {
+            Ok(stream) => return Ok(stream),
+            Err(error) => failure = error,
+        }
+    }
+    Err(failure)
 }

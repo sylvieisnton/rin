@@ -16,8 +16,11 @@ Implementations claiming VPN over HTTPS (section 11.6) MUST also verify:
 - Missing IP negotiation, a denied lease, or an OK selecting datagrams leaves host networking unchanged.
 - Resetting HTTP mid-record releases the lease, removes tunnel settings, and delivers no partial packet.
 - Direct and upstream leases reach their respective gateways. An unavailable upstream fails before OK, and losing it after OK resets only affected streams with `DESTINATION_UNREACHABLE` without sending packets via the direct gateway.
+
+Implementations claiming external VPN passthrough (section 11.7) MUST also verify:
 - With IP disabled, authorized passthrough preserves TCP bytes and half-closes and keeps consecutive UDP payloads separate. Replies from a different UDP endpoint are discarded, and missing `UDP_DELIVERY_MODES` prevents UDP setup.
 - When socket policy denies the VPN destination, a valid IP lease cannot authorize passthrough, and neither a denial nor session loss triggers a direct connection.
+- A VPN server given as a DNS name reaches the relay as a name, with no local lookup of that name.
 
 Basic vectors:
 

@@ -280,6 +280,7 @@ pub struct Config {
     pub vpn: Option<VpnConfig>,
     pub ca_file: Option<PathBuf>,
     pub discovery_cache: Option<PathBuf>,
+    pub interface: Option<String>,
 }
 
 impl Config {
@@ -315,6 +316,7 @@ impl Config {
             vpn: raw.vpn.map(RawVpn::validate).transpose()?,
             ca_file: raw.ca_file.map(|path| directory.join(path)),
             discovery_cache: raw.discovery_cache.map(|path| directory.join(path)),
+            interface: raw.interface,
         };
         config.validate()?;
         Ok(config)
@@ -425,6 +427,7 @@ struct RawConfig {
     vpn: Option<RawVpn>,
     ca_file: Option<PathBuf>,
     discovery_cache: Option<PathBuf>,
+    interface: Option<String>,
 }
 
 #[derive(Deserialize)]

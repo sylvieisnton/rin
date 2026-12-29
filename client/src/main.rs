@@ -5,17 +5,22 @@
 #![deny(unsafe_code)]
 
 use std::ffi::OsString;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use rin_client::{
-    ClientError, Config, Requirements, TlsClient, connect, load_credentials, resolve_trust,
+    ClientError, Config, Destination, Requirements, TcpAdapter, TlsClient, UdpAdapter, connect,
+    default_interface, load_credentials, resolve_trust,
 };
+use rin_core::service::ServiceId;
 use tokio::runtime::Builder;
 
 const USAGE: &str = "usage: rin check <config.json>
        rin resolve <config.json>
        rin connect <config.json>
+       rin passthrough <config.json> <tcp|udp> <listen address> <host:port>
        rin --help
        rin --version";
 
@@ -34,6 +39,18 @@ fn main() -> ExitCode {
         [Some("check"), _] => report(check(Path::new(&arguments[1]))),
         [Some("resolve"), _] => report(resolve(Path::new(&arguments[1]))),
         [Some("connect"), _] => report(probe(Path::new(&arguments[1]))),
+        [
+            Some("passthrough"),
+            _,
+            Some(protocol @ ("tcp" | "udp")),
+            Some(listen),
+            Some(destination),
+        ] => report(passthrough(
+            Path::new(&arguments[1]),
+            protocol,
+            listen,
+            destination,
+        )),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
@@ -50,7 +67,7 @@ fn check(path: &Path) -> Result<(), ClientError> {
 fn resolve(path: &Path) -> Result<(), ClientError> {
     let config = Config::load(path)?;
     load_credentials(&config.auth)?;
-    let tls = TlsClient::new(config.ca_file.as_deref())?;
+    let tls = tls_client(&config)?;
     let runtime = Builder::new_current_thread()
         .enable_all()
         .build()
@@ -75,7 +92,7 @@ fn resolve(path: &Path) -> Result<(), ClientError> {
 fn probe(path: &Path) -> Result<(), ClientError> {
     let config = Config::load(path)?;
     load_credentials(&config.auth)?;
-    let tls = TlsClient::new(config.ca_file.as_deref())?;
+    let tls = tls_client(&config)?;
     let runtime = Builder::new_current_thread()
         .enable_all()
         .build()
@@ -87,6 +104,80 @@ fn probe(path: &Path) -> Result<(), ClientError> {
         println!("features: {:#06x}", session.features());
         session.close().await
     })
+}
+
+fn passthrough(
+    path: &Path,
+    protocol: &str,
+    listen: &str,
+    destination: &str,
+) -> Result<(), ClientError> {
+    let listen: SocketAddr = listen.parse().map_err(|_| ClientError::InvalidEndpoint {
+        endpoint: listen.to_owned(),
+    })?;
+    let destination = parse_destination(destination)?;
+    let mut config = Config::load(path)?;
+    load_credentials(&config.auth)?;
+    let interface = match config.interface.take() {
+        Some(interface) => interface,
+        None => default_interface()?,
+    };
+    config.interface = Some(interface.clone());
+    let tls = tls_client(&config)?;
+    let service = if protocol == "tcp" {
+        ServiceId::TCP
+    } else {
+        ServiceId::UDP
+    };
+    let requirements = Requirements {
+        services: vec![service],
+        ..Requirements::default()
+    };
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(ClientError::Runtime)?;
+    runtime.block_on(async {
+        let trust = resolve_trust(&config, &tls).await?;
+        let session = Arc::new(connect(&config, &trust, &tls, &requirements).await?);
+        if service == ServiceId::TCP {
+            let adapter = TcpAdapter::bind(session, listen, destination).await?;
+            println!(
+                "forwarding tcp {} through the relay via {interface}",
+                adapter.local_addr()?
+            );
+            adapter.serve().await
+        } else {
+            let adapter = UdpAdapter::bind(session, listen, destination).await?;
+            println!(
+                "forwarding udp {} through the relay via {interface}",
+                adapter.local_addr()?
+            );
+            adapter.serve().await
+        }
+    })
+}
+
+fn parse_destination(destination: &str) -> Result<Destination, ClientError> {
+    let (host, port) = destination
+        .rsplit_once(':')
+        .ok_or(ClientError::InvalidDestination)?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    Ok(Destination {
+        host: host.to_owned(),
+        port: port.parse().map_err(|_| ClientError::InvalidDestination)?,
+    })
+}
+
+fn tls_client(config: &Config) -> Result<TlsClient, ClientError> {
+    let mut tls = TlsClient::new(config.ca_file.as_deref())?;
+    if let Some(interface) = &config.interface {
+        tls.bind_interface(interface.clone());
+    }
+    Ok(tls)
 }
 
 fn report(result: Result<(), ClientError>) -> ExitCode {

@@ -90,6 +90,7 @@ pub enum ClientError {
     FlowClosed,
     ListenNotLoopback,
     Local(io::Error),
+    NoDefaultInterface,
 }
 
 impl fmt::Display for ClientError {
@@ -259,6 +260,9 @@ impl fmt::Display for ClientError {
                 formatter.write_str("the local adapter must listen on a loopback address")
             }
             Self::Local(error) => write!(formatter, "local socket failed: {error}"),
+            Self::NoDefaultInterface => {
+                formatter.write_str("no default route found; set interface in the configuration")
+            }
         }
     }
 }
