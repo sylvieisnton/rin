@@ -48,11 +48,11 @@ varint(2^62-1) = ff ff ff ff ff ff ff ff
 IP reliable capsule containing a 20-byte IPv4 header (IHL 5, total length 20):
 
 ```text
-14 45 00 00 14 00 00 00 00 40 01 00 00 c0 00 02 02 c0 00 02 01
+14 45 00 00 14 00 00 00 00 40 01 f6 e5 c0 00 02 02 c0 00 02 01
 |  |  |  |  |  |  |  |  |  |  |  |  |           |
 |  |  |  |  |  |  |  |  |  |  |  |  destination 192.0.2.1
 |  |  |  |  |  |  |  |  |  |  |  source 192.0.2.2
-|  |  |  |  |  |  |  |  |  |  header checksum 0x0000 (example)
+|  |  |  |  |  |  |  |  |  |  header checksum 0xf6e5
 |  |  |  |  |  |  |  |  |  protocol 1 (ICMP)
 |  |  |  |  |  |  |  |  TTL 64
 |  |  |  |  |  |  |  total length 20
@@ -77,6 +77,19 @@ IP control `JOIN_GROUP` for `239.1.2.3` with no source filter:
 capsule length=9
 ```
 
-Cryptographic test vectors (fixed client and server keys, `CH`/`SH` bytes, record ciphertexts, and datagram ciphertexts) SHOULD be maintained in a `test-vectors/` directory with a manifest describing inputs and expected outputs. They are not included here yet.
+Machine-readable vectors are indexed in the [manifest](../core/test-vectors/manifest.toml). The [wire vectors](../core/test-vectors/wire.toml) cover canonical varints, frames, records, service messages, and reliable IP capsules. The [RIN-SEC vectors](../core/test-vectors/rin-sec.toml) cover the anonymous handshake, traffic key schedule, `FINISHED`, `APPLICATION`, `KEY_UPDATE`, and datagram protection across a key update. They use fixed public fixture keys that MUST NOT be used in deployments. The vectors do not replace negative testing or interoperability with an independent implementation.
 
 Interoperability requires at least two independent implementations and a fuzzing campaign over all parsers before a protocol version is declared stable.
+
+### Regenerating the vectors
+
+The [generator](../core/test-vectors/generate.py) is a manual tool, independent of `rin-core`. Cargo builds use no Python dependency and do not regenerate fixtures. To regenerate `wire.toml` and `rin-sec.toml` from the repository root, use a Python 3.10 or newer virtual environment:
+
+```sh
+python3 -m venv /path/to/vector-venv
+/path/to/vector-venv/bin/python -m pip install 'cryptography==49.0.0'
+/path/to/vector-venv/bin/python core/test-vectors/generate.py
+git diff HEAD -- core/test-vectors/wire.toml core/test-vectors/rin-sec.toml
+```
+
+The generator overwrites the two fixture files beside the script and leaves `manifest.toml` untouched. Review any changes before committing the regenerated files.

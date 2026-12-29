@@ -1,0 +1,19 @@
+format_version = 1
+protocol_version = "1.0"
+byte_encoding = "lowercase hexadecimal without separators or prefixes"
+
+[[file]]
+path = "wire.toml"
+sections = ["2.2", "6.6", "6.8", "7.1", "7.3", "9.1", "9.2", "9.4", "10.4", "17"]
+description = "Canonical varints, frames, a plaintext record, service messages, and reliable IP capsules."
+inputs = "Varint values and the fields listed in each table identify the object to encode. IP capsules use reliable delivery. mtu is the receiver's interface MTU in bytes."
+outputs = "Each encoded value is one complete object. The TCP request includes the service ID. The IP response includes the generic OK header and the IP configuration."
+
+[[file]]
+path = "rin-sec.toml"
+sections = ["6.2", "6.3.1", "6.3.3", "6.5", "6.6", "6.7", "6.8"]
+description = "Cipher suite 1 without token authentication or retry. Both endpoints negotiate IP datagrams. The server permits anonymous authentication for this fixture."
+inputs = "The input table contains public fixture material: raw 32-byte X25519 private inputs, a 32-byte Ed25519 seed, the two hello nonces, and the raw parameter TLVs. The record and datagram tables include the exact plaintexts."
+outputs = "The handshake table gives public keys, a signature, and the exact hello bodies and complete records. The schedule tables give expected intermediate secrets, keys, IVs, and FINISHED verify data. Encoded records and datagrams include their header and AEAD tag."
+ordering = "Send CLIENT_HELLO, SERVER_HELLO, server FINISHED, client FINISHED, client APPLICATION, client KEY_UPDATE, then client APPLICATION under generation 1. The KEY_UPDATE row gives the generation used to protect the record. Its plaintext names the new generation. Datagram samples assume flow 64 already exists and omit flow setup. In order, they use generation 0 packet numbers 0 and 1, then generation 1 packet number 0."
+key_usage = "All key material is public and only for conformance fixtures. Never use it in a deployment."
