@@ -7,18 +7,17 @@ use std::time::Duration;
 use btls::rand::rand_bytes;
 use rin_core::params::{
     DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_MAX_RECORD_SIZE, FEATURE_IP, FEATURE_IP_DATAGRAM,
-    FEATURE_PADDING, FEATURE_SESSION_DRAIN, FEATURE_UDP_DELIVERY_MODES, Param, Profile,
-    SessionParams,
+    FEATURE_UDP_DELIVERY_MODES, Param, Profile, SessionParams,
 };
 use rin_core::service::ServiceId;
 use rin_core::{
-    ClientAuth, ClientConfig, ErrorCode, MuxLimits, PaddingMode, ProfilePolicy, RecordLimits,
-    Session, SessionEvent, TimingMode,
+    ClientAuth, ClientConfig, ErrorCode, MuxLimits, ProfilePolicy, RecordLimits, Session,
+    SessionEvent, TimingMode,
 };
 use tokio::sync::mpsc;
 
 use crate::carrier::{CarrierReceiver, CarrierSender, Dialed, dial};
-use crate::config::{CarrierKind, Config, ProfileSettings};
+use crate::config::{CarrierKind, Config};
 use crate::credentials::load_credentials;
 use crate::discovery::ServerTrust;
 use crate::error::ClientError;
@@ -52,10 +51,7 @@ pub async fn connect(
         (ClientAuth::None, None) => [0; 32],
         (ClientAuth::Token { .. }, None) => return Err(ClientError::MissingTokenKeySource),
     };
-    let mut required = requirements.features;
-    if config.profile.as_ref().is_some_and(needs_padding) {
-        required |= FEATURE_PADDING;
-    }
+    let required = requirements.features;
     let Dialed {
         sender,
         mut receiver,
@@ -64,8 +60,7 @@ pub async fn connect(
     } = dial(config, trust, tls).await?;
     let max_record_size = max_record_size(config);
     receiver.set_limits(RecordLimits::new(max_record_size)?);
-    let mut offered =
-        required | FEATURE_SESSION_DRAIN | FEATURE_PADDING | FEATURE_UDP_DELIVERY_MODES;
+    let mut offered = required | FEATURE_UDP_DELIVERY_MODES;
     if datagrams.is_some() && offered & FEATURE_IP != 0 {
         offered |= FEATURE_IP_DATAGRAM;
     }
@@ -90,7 +85,7 @@ pub async fn connect(
     let mut session = match (cover, &config.profile) {
         (Some(cover), Some(profile)) => Session::new_profiled_client(
             client,
-            ProfilePolicy::new(cover, profile.shaping.clone())?,
+            ProfilePolicy::new(cover, profile.shaping.clone(), random()?)?,
         )?,
         _ => Session::new_client(client)?,
     };
@@ -270,10 +265,6 @@ fn client_params(
         .encode(&mut encoded)
         .map_err(|_| ClientError::InvalidRequest)?;
     Ok(encoded)
-}
-
-fn needs_padding(profile: &ProfileSettings) -> bool {
-    profile.shaping.padding != PaddingMode::None || profile.shaping.cover_interval_ms != 0
 }
 
 fn random() -> Result<[u8; 32], ClientError> {

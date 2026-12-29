@@ -1,5 +1,5 @@
 use crate::error::ErrorCode;
-use crate::frame::{Direction, Urgency};
+use crate::frame::{Direction, StreamCutoffs, Urgency};
 use crate::mux::{MuxEvent, StreamId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub enum SessionEvent {
         ack: bool,
     },
     GoAway {
-        last_stream_id: u64,
+        cutoffs: StreamCutoffs,
         code: ErrorCode,
         reason: Vec<u8>,
     },
@@ -95,11 +95,11 @@ impl SessionEvent {
             MuxEvent::StopSending { stream_id, code } => Self::StopSending { stream_id, code },
             MuxEvent::Ping { nonce, ack } => Self::Ping { nonce, ack },
             MuxEvent::GoAway {
-                last_stream_id,
+                cutoffs,
                 code,
                 reason,
             } => Self::GoAway {
-                last_stream_id,
+                cutoffs,
                 code,
                 reason: reason.to_vec(),
             },

@@ -78,7 +78,7 @@ impl Session {
                 &mut events,
             )?,
         }
-        self.touch();
+        self.note_receive();
         Ok(events)
     }
 }

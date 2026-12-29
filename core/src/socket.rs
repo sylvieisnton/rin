@@ -1,4 +1,4 @@
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
@@ -77,17 +77,7 @@ impl Target {
             let base = address
                 .parse::<IpAddr>()
                 .map_err(|_| SocketRuleError::InvalidAddress)?;
-            let prefix = prefix
-                .parse::<u8>()
-                .map_err(|_| SocketRuleError::InvalidPrefix)?;
-            let max = match base {
-                IpAddr::V4(_) => 32,
-                IpAddr::V6(_) => 128,
-            };
-            if prefix > max {
-                return Err(SocketRuleError::InvalidPrefix);
-            }
-            return Ok(Self::Cidr { base, prefix });
+            return Self::cidr(base, prefix);
         }
         if let Ok(address) = input.parse::<IpAddr>() {
             return Ok(Self::Address(address));
@@ -96,6 +86,20 @@ impl Target {
             return Ok(Self::Hostname(input.to_ascii_lowercase()));
         }
         Err(SocketRuleError::InvalidHostname)
+    }
+
+    fn cidr(base: IpAddr, prefix: &str) -> Result<Self, SocketRuleError> {
+        let prefix = prefix
+            .parse::<u8>()
+            .map_err(|_| SocketRuleError::InvalidPrefix)?;
+        let max = match base {
+            IpAddr::V4(_) => 32,
+            IpAddr::V6(_) => 128,
+        };
+        if prefix > max {
+            return Err(SocketRuleError::InvalidPrefix);
+        }
+        Ok(Self::Cidr { base, prefix })
     }
 
     fn matches(&self, target: &SocketTarget<'_>) -> bool {
@@ -135,10 +139,10 @@ impl SocketRule {
         if rest.is_empty() {
             return Err(SocketRuleError::EmptyTarget);
         }
-        let (target, port) = split_target_port(rest)?;
+        let (target, port) = parse_target_port(rest)?;
         Ok(Self {
             protocol,
-            target: Target::parse(target)?,
+            target,
             port,
         })
     }
@@ -205,23 +209,39 @@ fn valid_label(label: &str) -> bool {
         .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
 }
 
-fn split_target_port(input: &str) -> Result<(&str, PortRange), SocketRuleError> {
+fn parse_target_port(input: &str) -> Result<(Target, PortRange), SocketRuleError> {
     if let Some(inner) = input.strip_prefix('[') {
-        let close = inner.find(']').ok_or(SocketRuleError::InvalidAddress)?;
-        let target = &inner[..close];
-        let rest = &inner[close + 1..];
-        if rest.is_empty() {
-            return Ok((target, PortRange::ANY));
-        }
-        let port = rest.strip_prefix(':').ok_or(SocketRuleError::InvalidPort)?;
-        return Ok((target, PortRange::parse(port)?));
+        let (address, suffix) = inner
+            .split_once(']')
+            .ok_or(SocketRuleError::InvalidAddress)?;
+        let base = address
+            .parse::<Ipv6Addr>()
+            .map(IpAddr::V6)
+            .map_err(|_| SocketRuleError::InvalidAddress)?;
+        let (prefix, port) = split_port(suffix);
+        let target = match prefix.strip_prefix('/') {
+            Some(prefix) => Target::cidr(base, prefix)?,
+            None if prefix.is_empty() => Target::Address(base),
+            None => return Err(SocketRuleError::InvalidAddress),
+        };
+        return Ok((target, port.map_or(Ok(PortRange::ANY), PortRange::parse)?));
     }
 
-    if Target::parse(input).is_ok() {
-        return Ok((input, PortRange::ANY));
+    let (target, port) = split_port(input);
+    if port.is_some_and(|port| port.contains(':')) {
+        return Err(SocketRuleError::InvalidAddress);
     }
-    let (target, port) = input.rsplit_once(':').ok_or(SocketRuleError::InvalidPort)?;
-    Ok((target, PortRange::parse(port)?))
+    Ok((
+        Target::parse(target)?,
+        port.map_or(Ok(PortRange::ANY), PortRange::parse)?,
+    ))
+}
+
+fn split_port(input: &str) -> (&str, Option<&str>) {
+    match input.split_once(':') {
+        Some((target, port)) => (target, Some(port)),
+        None => (input, None),
+    }
 }
 
 fn cidr_matches(base: IpAddr, prefix: u8, candidate: IpAddr) -> bool {

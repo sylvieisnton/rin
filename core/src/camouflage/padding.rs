@@ -4,6 +4,8 @@ use crate::varint;
 
 use super::{ShapingError, shaping_model};
 
+const MIN_PADDING_FRAME_SIZE: usize = 4;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaddingMode {
     Exact,
@@ -214,7 +216,7 @@ fn skip_unpaddable_gap(
     maximum_record_size: usize,
 ) -> usize {
     let bytes_to_fill = target.saturating_sub(data_len);
-    if bytes_to_fill == 0 || bytes_to_fill >= 4 {
+    if bytes_to_fill == 0 || bytes_to_fill >= MIN_PADDING_FRAME_SIZE {
         return target;
     }
     let bumped_target = target.saturating_add(quantum);
@@ -232,30 +234,30 @@ pub fn pad_to(plaintext: &mut Vec<u8>, target: usize) -> Result<(), ShapingError
             size: plaintext.len(),
         });
     }
-    let mut bytes_to_fill = target - plaintext.len();
+    let bytes_to_fill = target - plaintext.len();
     if bytes_to_fill == 0 {
         return Ok(());
     }
-    if bytes_to_fill < 4 {
+    if bytes_to_fill < MIN_PADDING_FRAME_SIZE {
         return Err(ShapingError::UnpaddableGap { bytes_to_fill });
     }
     if let Some(single_frame_body_len) = single_padding_frame_body_len(bytes_to_fill) {
         return push_padding_frame(plaintext, single_frame_body_len);
     }
-    while bytes_to_fill > 67 {
-        if bytes_to_fill <= 131 {
-            push_padding_frame(plaintext, bytes_to_fill - 64 - 4)?;
-            bytes_to_fill = 64;
-        } else {
-            push_padding_frame(plaintext, 63)?;
-            bytes_to_fill -= 67;
+    for extra in MIN_PADDING_FRAME_SIZE..2 * MIN_PADDING_FRAME_SIZE {
+        if let Some(body_len) = bytes_to_fill
+            .checked_sub(extra)
+            .and_then(single_padding_frame_body_len)
+        {
+            push_padding_frame(plaintext, extra - MIN_PADDING_FRAME_SIZE)?;
+            return push_padding_frame(plaintext, body_len);
         }
     }
-    push_padding_frame(plaintext, bytes_to_fill - 4)
+    Err(ShapingError::UnpaddableGap { bytes_to_fill })
 }
 
 fn single_padding_frame_body_len(bytes_to_fill: usize) -> Option<usize> {
-    let mut candidate_body_len = bytes_to_fill.saturating_sub(4);
+    let mut candidate_body_len = bytes_to_fill.saturating_sub(MIN_PADDING_FRAME_SIZE);
     for _ in 0..8 {
         let frame_overhead = 3 + varint::encoded_len(candidate_body_len as u64);
         if frame_overhead + candidate_body_len == bytes_to_fill {

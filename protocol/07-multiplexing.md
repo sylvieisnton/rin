@@ -55,14 +55,13 @@ A stream opens on the first `DATA` frame for its ID and closes when both directi
 | State | MAY send DATA | MAY receive DATA | Transition |
 | --- | --- | --- | --- |
 | Idle | no | no | Open on first DATA |
-| Open | yes | yes | FIN sent: Half-Closed (Local) |
-| Open | yes | yes | FIN received: Half-Closed (Remote) |
-| Open | yes | yes | RESET sent/received: Closed |
-| Half-Closed (Local) | no | yes | FIN received: Closed |
-| Half-Closed (Remote) | yes | no | FIN sent: Closed |
+| Open | yes | yes | FIN or RESET_STREAM sent: Half-Closed (Local) |
+| Open | yes | yes | FIN or RESET_STREAM received: Half-Closed (Remote) |
+| Half-Closed (Local) | no | yes | FIN or RESET_STREAM received: Closed |
+| Half-Closed (Remote) | yes | no | FIN or RESET_STREAM sent: Closed |
 | Closed | no | no | Terminal |
 
-Sending `DATA` on a closed stream is `STREAM_STATE_ERROR`. Receiving `DATA` after a reset is ignored for accounting, and it MUST NOT exceed the declared final size. `STOP_SENDING` asks the peer to stop sending in that direction, and the peer MUST answer with `RESET_STREAM` for that stream, unless both directions of the stream are already closed.
+On a unidirectional stream, the absent direction is closed from the start. `RESET_STREAM` affects only its sender's direction. Sending `DATA` on a closed send direction is `STREAM_STATE_ERROR`. If receive state is still retained following a reset, `DATA` in the reset direction is discarded without charging more credit and MUST NOT exceed the declared final size. `STOP_SENDING` asks the peer to stop sending in that direction, and the peer MUST answer with `RESET_STREAM` unless its send direction is already closed.
 
 An endpoint MAY discard the state of a stream once both of its directions are closed. Because stream IDs are never reused, it still recognises the ID as closed. `RESET_STREAM`, `STOP_SENDING` and `MAX_STREAM_DATA` frames that arrive for such a stream may have crossed the close in flight and are ignored, provided the frame is valid for the stream's direction. `DATA` for such a stream is `STREAM_STATE_ERROR`.
 
@@ -72,7 +71,7 @@ An endpoint MAY discard the state of a stream once both of its directions are cl
 | --- | --- | --- | --- |
 | 0x00 | PADDING | 0 | Zero bytes, length is the padding size |
 | 0x01 | PING | 0 | `nonce:u64`, ACK flag means PONG |
-| 0x02 | GOAWAY | 0 | `last_stream_id:varint \| code:varint \| reason:bytes` |
+| 0x02 | GOAWAY | 0 | `bidi_count:varint \| uni_count:varint \| code:varint \| reason:bytes` |
 | 0x03 | CONNECTION_CLOSE | 0 | `code:varint \| reason:bytes` |
 | 0x04 | MAX_DATA | 0 | `increment:varint` |
 | 0x05 | MAX_STREAMS | 0 | `direction:u8 \| increment:varint` |
@@ -101,7 +100,7 @@ Throughput is at most one window per round trip, so a receiver SHOULD keep both 
 
 A receiver SHOULD batch credit updates, sending one when consumed bytes reach at least a quarter of the window or when the remaining window drops below 1024 bytes and the peer could block.
 
-`RESET_STREAM` declares `final_size`, the total number of bytes sent on that stream. The receiver charges connection-level credit for `final_size` rather than only received bytes, then closes the stream. If the receiver has already seen more than `final_size`, it is `FINAL_SIZE_ERROR`. `FIN` declares the final size implicitly as the bytes received before it.
+`RESET_STREAM` declares `final_size`, the total number of bytes sent in that direction. The receiver charges connection-level credit for `final_size` rather than only received bytes, then closes that receive direction. If the receiver has already seen more than `final_size`, or a different final size was already declared, it is `FINAL_SIZE_ERROR`. `FIN` declares the final size implicitly as the total bytes through that frame.
 
 A receiver MAY refuse to grow a window under memory pressure without resetting an already admitted flow. It MAY reset a stream with `RESOURCE_LIMIT` if a peer sends excessive tiny frames or metadata despite valid byte credit. Those local admission bounds are not wire credits.
 
@@ -128,7 +127,7 @@ On a reliable carrier, scheduling cannot remove carrier head-of-line blocking. D
 
 Errors have two scopes:
 - Connection
-    - Sent in `CONNECTION_CLOSE` or `GOAWAY`. All streams abort.
+    - Sent in `CONNECTION_CLOSE` or `GOAWAY`. `CONNECTION_CLOSE` aborts all streams; `GOAWAY` starts draining as specified in section 8.3.
 - Stream
     - Sent in `RESET_STREAM`, `STOP_SENDING`, or a service error response. Only that stream is affected.
 

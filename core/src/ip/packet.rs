@@ -6,9 +6,15 @@ use crate::service::ServiceError;
 use crate::varint::{self, DecodeError, EncodeError, MAX_VARINT_SIZE};
 
 use super::config::{put_tagged_address, read_tagged_address};
-use super::{AddressError, ConfigError, IpConfig, IpDelivery, IpGroup, read_u16, valid_mtu};
+use super::{
+    AddressError, ConfigError, IpConfigUpdate, IpDelivery, IpGroup, MAX_IP_CONFIG_SIZE, read_u16,
+    valid_mtu,
+};
 
 pub const MAX_CONTROL_SIZE: usize = 1024;
+pub const MAX_CONFIG_UPDATE_SIZE: usize =
+    2 + varint::encoded_len(MAX_IP_CONFIG_SIZE as u64) + MAX_IP_CONFIG_SIZE;
+const CONFIG_UPDATE_TYPE: u8 = 0x04;
 const IPV4_MIN_HEADER_SIZE: usize = 20;
 const IPV6_HEADER_SIZE: usize = 40;
 
@@ -46,7 +52,7 @@ pub enum Control<'a> {
     JoinGroup(IpGroup<'a>),
     LeaveGroup(IpAddr),
     SetMtu(u16),
-    ConfigUpdate(IpConfig<'a>),
+    ConfigUpdate(IpConfigUpdate<'a>),
     Diagnostic {
         code: u64,
         detail: &'a [u8],
@@ -75,8 +81,9 @@ impl<'a> Control<'a> {
                 }
                 Self::SetMtu(mtu)
             }
-            0x04 => {
-                let config = IpConfig::parse(reader.read_bytes()?).map_err(ControlError::Config)?;
+            CONFIG_UPDATE_TYPE => {
+                let config =
+                    IpConfigUpdate::parse(reader.read_bytes()?).map_err(ControlError::Config)?;
                 check_update_delivery(config, delivery)?;
                 Self::ConfigUpdate(config)
             }
@@ -120,13 +127,13 @@ impl<'a> Control<'a> {
             }
             Self::ConfigUpdate(config) => {
                 check_update_delivery(*config, delivery)?;
-                out.push(0x04);
-                put_control_bytes(&mut out, config.as_bytes())?;
+                out.push(CONFIG_UPDATE_TYPE);
+                put_control_bytes(&mut out, config.as_bytes(), MAX_CONFIG_UPDATE_SIZE)?;
             }
             Self::Diagnostic { code, detail } => {
                 out.push(0x05);
                 varint::encode_into(*code, &mut out)?;
-                put_control_bytes(&mut out, detail)?;
+                put_control_bytes(&mut out, detail, MAX_CONTROL_SIZE)?;
             }
             Self::GroupStatus {
                 group,
@@ -139,7 +146,7 @@ impl<'a> Control<'a> {
                 varint::encode_into(*code, &mut out)?;
             }
         }
-        if out.len() > MAX_CONTROL_SIZE {
+        if out.len() > control_size_limit(out[1]) {
             return Err(ControlError::TooLarge);
         }
         Ok(out)
@@ -166,6 +173,13 @@ impl<'a> Capsule<'a> {
         };
         check_payload_start(first, payload.len() as u64, delivery, mtu)?;
         if first == 0 {
+            let ty = *body
+                .first()
+                .ok_or(ReadError::Truncated)
+                .map_err(ControlError::from)?;
+            if payload.len() > control_size_limit(ty) {
+                return Err(ControlError::TooLarge.into());
+            }
             return Ok(Self::Control(Control::parse(body, delivery)?));
         }
         validate_packet_length(payload)?;
@@ -257,7 +271,7 @@ impl CapsuleReader {
             }
             self.remaining = Some(length);
         }
-        let Some(remaining) = self.remaining else {
+        let Some(mut remaining) = self.remaining else {
             return Ok(None);
         };
         if self.payload.is_empty() && self.discarded.is_none() {
@@ -271,6 +285,21 @@ impl CapsuleReader {
                     self.failed = true;
                     return Err(error);
                 }
+            }
+            if first == 0 && remaining > 1 {
+                self.payload.push(first);
+                *input = &input[1..];
+                remaining -= 1;
+                self.remaining = Some(remaining);
+            }
+        }
+        if self.payload.as_slice() == [0] {
+            let Some(&ty) = input.first() else {
+                return Ok(None);
+            };
+            if remaining + 1 > control_size_limit(ty) as u64 {
+                self.failed = true;
+                return Err(ControlError::TooLarge.into());
             }
         }
         let take = remaining.min(input.len() as u64) as usize;
@@ -385,7 +414,7 @@ fn check_payload_start(
     mtu: u16,
 ) -> Result<(), CapsuleError> {
     if first == 0 {
-        if length > MAX_CONTROL_SIZE as u64 {
+        if length > MAX_CONFIG_UPDATE_SIZE as u64 {
             return Err(ControlError::TooLarge.into());
         }
         return Ok(());
@@ -402,7 +431,10 @@ fn check_payload_start(
     Ok(())
 }
 
-fn check_update_delivery(config: IpConfig<'_>, delivery: IpDelivery) -> Result<(), ControlError> {
+fn check_update_delivery(
+    config: IpConfigUpdate<'_>,
+    delivery: IpDelivery,
+) -> Result<(), ControlError> {
     if config.delivery().is_some_and(|updated| updated != delivery) {
         return Err(ControlError::DeliveryChanged);
     }
@@ -449,11 +481,17 @@ fn put_group_address(out: &mut Vec<u8>, group: IpAddr) -> Result<(), ControlErro
     Ok(())
 }
 
-fn put_control_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), ControlError> {
+const fn control_size_limit(ty: u8) -> usize {
+    if ty == CONFIG_UPDATE_TYPE {
+        MAX_CONFIG_UPDATE_SIZE
+    } else {
+        MAX_CONTROL_SIZE
+    }
+}
+
+fn put_control_bytes(out: &mut Vec<u8>, bytes: &[u8], limit: usize) -> Result<(), ControlError> {
     let length = bytes.len() as u64;
-    if length > MAX_CONTROL_SIZE as u64
-        || out.len() + varint::encoded_len(length) + bytes.len() > MAX_CONTROL_SIZE
-    {
+    if length > limit as u64 || out.len() + varint::encoded_len(length) + bytes.len() > limit {
         return Err(ControlError::TooLarge);
     }
     varint::encode_into(length, out)?;

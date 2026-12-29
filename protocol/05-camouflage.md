@@ -5,7 +5,7 @@
 Rin can be made hard to identify on the wire by selecting a camouflage profile. A profile controls:
 - The outer carrier and its URI shape, such as WebSocket over TLS on an ordinary path or WebTransport
 - Record sizing: fixed, padded, or bounded random sizes
-- Padding policy for handshake and application records
+- Padding policy for application records
 - Timing: delays, coalescing, and OPTIONAL cover traffic
 - The initial cover exchange before any Rin-specific bytes
 - OPTIONAL client-side request shaping, including header order and user-agent consistency
@@ -25,7 +25,7 @@ This section targets censors that block by destination, protocol fingerprint, or
 - Server decides, client proposes
     - The client offers profiles, and the server accepts one or closes. The accepted profile is authenticated inside the Rin handshake, so a man in the middle cannot force another profile.
 - Bounded cost
-    - Padding and delays are bounded by negotiated parameters so a profile cannot cause unbounded bandwidth or latency.
+    - Padding and delays are bounded by local policy and the peer's advertised receive limit so a profile cannot cause unbounded bandwidth or latency.
 
 ## 5.3 Profile registry
 
@@ -33,16 +33,9 @@ This section targets censors that block by destination, protocol fingerprint, or
 | --- | --- | --- | --- |
 | 0 | `none` | any | Unprofiled Rin records |
 | 1 | `https-ws` | WebSocket over TLS | HTTP/1.1 upgrade on a normal path, padded records |
-| 2 | `h2-stream` | TLS/TCP or WebTransport | HTTP/2 CONNECT/POST stream |
+| 2 | `h2-stream` | HTTP/2 over TLS | HTTP/2 CONNECT/POST stream |
 | 3 | `quic-webtransport` | WebTransport | HTTP/3 CONNECT, QUIC datagrams for IP/UDP |
-| 4 | `h3-websocket` | WebSocket over HTTP/3 | RFC 9220 extended CONNECT, `websocket` |
-| 5 | `video-dash` | HTTP/2 or HTTP/3 | Segment-like request/response bursts |
-| 6 | `doq` | TLS/TCP or QUIC stream | DNS-over-(D)TLS-like length-prefixed messages |
-| 7 | `mqtt-ws` | WebSocket over TLS | MQTT-like CONNECT/PUBLISH framing |
-| 8 | `rpc-json` | WebSocket over TLS | Request/response RPC with JSON envelopes |
-| 9 | `stun-turn` | UDP/TCP/TLS | STUN/TURN-like messages, experimental |
-| 10 | `smtp-submit` | TLS/TCP | SMTP submission-like command dialogue |
-| 16-31 | reserved | | Future standard profiles |
+| 4-31 | reserved | | Future standard profiles |
 | 32-255 | private | | Deployment-defined, not interoperable by default |
 
 A profile ID is a `u8`. Standard profile IDs are registered here. Private IDs are deployment-specific and MUST NOT be assumed by an interoperable client.
@@ -69,8 +62,9 @@ Rules:
 - A server MUST NOT select a profile the client did not offer, and MUST NOT select one it cannot enforce. A nonzero selection MUST match the completed carrier cover exchange.
 - Each profile ID MUST occur at most once in a `PROFILE` list. `PROFILE` is client-only and `PROFILE_SELECTED` is server-only.
 - Both `PROFILE` and `PROFILE_SELECTED` are inside the authenticated handshake transcript, so the selection is protected against tampering.
-- If the client requires a profile, such as `video-dash` only, and the server selects none or a different one, the client closes the session with `UNSUPPORTED` before sending application data.
+- If the client requires a profile and the server selects none or a different one, the client closes the session with `UNSUPPORTED` before sending application data.
 - The cover phase (section 5.5) happens before `CLIENT_HELLO` and before this negotiation. The cover shape comes from the client's configured profile list, and the server accepts or rejects it at the carrier level.
+- Negotiation confirms the completed cover exchange. It cannot switch an established carrier to another profile.
 
 ## 5.5 Cover phase
 
@@ -86,26 +80,12 @@ For profiles that imitate an existing protocol, the session starts with a cover 
     - The carrier is a TLS connection with ALPN `h2`, a valid HTTP/2 connection preface and SETTINGS frame, and one CONNECT or POST stream. Rin records ride in the request body, and the server sends valid HTTP/2 response headers before Rin records.
 - `quic-webtransport`
     - An HTTP/3 CONNECT to the configured path carries the Rin stream, and QUIC datagrams carry Rin datagrams. This is the ordinary WebTransport mapping on a normal path with no Rin-specific URL.
-- `h3-websocket`
-    - A WebSocket bootstrapped over HTTP/3 using RFC 9220 extended CONNECT (`:protocol = websocket`) on the configured path, with normal `Sec-WebSocket-*` headers. Records are WebSocket binary messages. Useful where HTTP/3 is common and plain WebTransport is not.
-- `video-dash`
-    - The client requests segment-like resources such as `/media/.../init.mp4` followed by numbered segments over HTTP/2 or HTTP/3, with Rin records in request or response bodies. Payload sizes follow the padding and timing model to resemble adaptive-bitrate video. The server serves plausible segment metadata to unauthenticated requests.
-- `doq`
-    - A TLS connection with ALPN `doq` (RFC 9250) or `dot`, carrying length-prefixed messages whose leading bytes resemble DNS wire format. Rin records ride as opaque payloads after the DNS-shaped envelope. On QUIC, each message is one stream following the DoQ stream ID pattern.
-- `mqtt-ws`
-    - An MQTT 5 CONNECT/CONNACK exchange followed by PUBLISH packets with plausible topics and QoS fields. Rin records are PUBLISH payloads. The server runs a minimal MQTT-shaped endpoint for unauthenticated clients.
-- `rpc-json`
-    - An HTTP/1.1 WebSocket upgrade is followed by a request and response using JSON envelopes (`{"id":...,"method":...,"params":...}`). Rin records are base64-encoded values of a configured field, sized according to the JSON padding model.
-- `stun-turn` (experimental)
-    - STUN binding and TURN-style allocate and create-permission exchanges over UDP, TCP, or TLS. Rin records ride in DATA indications after a shaped allocation. Marked experimental because middleboxes treat TURN differently from web traffic.
-- `smtp-submit`
-    - A TLS connection on port 465 with an SMTP submission dialogue (`EHLO`, `AUTH`, `MAIL FROM`, `RCPT TO`, `DATA`). Rin records are the message body after a plausible header block, and server responses are valid SMTP replies.
 
-Every cover MUST be internally consistent. If a profile claims a protocol, server responses to unauthenticated or probing clients MUST be valid for that protocol, such as a real `404`, SMTP `5xx`, or DNS `FORMERR`, never a Rin error.
+Every cover MUST be internally consistent. If a profile claims a protocol, server responses to unauthenticated or probing clients MUST be valid for that protocol, such as a real `404`, never a Rin error.
 
 For active probing resistance, the server MUST require the exact cover exchange (valid TLS, valid HTTP, plausible path and headers) before speaking Rin. A probe that fails the cover gets a normal cover-protocol response such as a `404` or `200` page, never a Rin error. The server MAY require a per-profile pre-shared path secret or token before upgrading.
 
-The `rin-core` cover gate consumes ordered milestones from the carrier. A milestone means that the carrier has already validated the corresponding protocol exchange, including any status, required headers, and message contents. The gate checks the configured server name, path, header sequence, and subprotocol where applicable; it is not a TLS, HTTP, or application protocol parser. Its experimental `stun-turn` gate supports the TLS variant only.
+The `rin-core` cover gate consumes ordered milestones from the carrier. A milestone means that the carrier has already validated the corresponding protocol exchange, including any status, required headers, and message contents. The gate checks the configured server name, path, header sequence, and subprotocol where applicable; it is not a TLS, HTTP, or application protocol parser.
 
 ## 5.6 Record padding and sizing
 
@@ -113,7 +93,7 @@ Padding is applied inside the AEAD. The record plaintext is extended with `PADDI
 
 | Mode | Name | Rule |
 | --- | --- | --- |
-| 0 | `exact` | Every record is padded to `max_record_size` bytes |
+| 0 | `exact` | Pad application record plaintext to `max_record_size` when representable |
 | 1 | `bounded` | Every record is a multiple of `quantum`, at least the data size and at most `max_record_size` |
 | 2 | `adaptive` | Records are sized to the nearest value in a configured size distribution sampled per record with a CSPRNG |
 | 3 | `none` | No padding beyond what the data requires |
@@ -121,7 +101,7 @@ Padding is applied inside the AEAD. The record plaintext is extended with `PADDI
 
 `quantum` is 64 to 4096 bytes. `adaptive` uses a configured set of size buckets whose probabilities sum to 1, with a default set imitating TLS record sizes. Padding MUST NOT exceed `max_record_size` and MUST NOT prevent progress. When data does not fit in one record, the sender still emits multiple records.
 
-A receiver MUST accept and skip `PADDING` in any position. Padding does not consume flow-control credit.
+A `PADDING` frame takes at least four bytes including its header. If an application record cannot fill a gap of one to three bytes without preventing progress, the sender sends it unpadded. Larger gaps can be filled with more than one padding frame when the canonical length encoding prevents a single frame from fitting. A receiver MUST accept and skip `PADDING` in any position within an `APPLICATION` record. Padding does not consume flow-control credit.
 
 ## 5.7 Timing and cover traffic
 
@@ -137,7 +117,7 @@ A receiver MUST accept and skip `PADDING` in any position. Padding does not cons
 
 OPTIONAL keepalive or cover traffic sends PADDING-only records at a configured mean interval while a session is idle. It is bounded by `max_cover_rate` bytes per second and stops when the session closes. Cover traffic is never counted as application data and is discarded on receipt.
 
-Idle periods SHOULD be shaped rather than left at zero. A profile with a nonzero idle policy sends cover records at the cover protocol's typical idle cadence, such as HTTP keepalive or MQTT PINGREQ, rather than a Rin-specific beat.
+Idle periods SHOULD be shaped rather than left at zero. A profile with a nonzero idle policy sends cover records at the cover protocol's typical idle cadence, such as HTTP keepalive, rather than a Rin-specific beat.
 
 Delays add latency and MUST be opt-in. A profile that adds delay SHOULD report the added latency to the application.
 
@@ -156,18 +136,12 @@ Delays add latency and MUST be opt-in. A profile that adds delay SHOULD report t
 
 Padding and timing alone still leave fingerprints. A classifier can separate Rin from the cover protocol by record size distributions, inter-record gaps, burst shapes, and direction changes. A shape-capable profile runs a traffic shaper on both sides.
 
-### 5.9.1 Deterministic shared model
+### 5.9.1 Sender-local model
 
 - The profile's `shape` policy names a model identifier (a Markov chain, bucket distribution, or fitted template) by name and version.
-- Both endpoints run the same model, seeded with:
-
-```text
-shape_seed = HMAC-SHA256(HKDF-Expand(S[0], "shape", 32), varint(flow_or_stream_id) || "c2s" | "s2c")
-```
-
-- Because the seed comes from the session secret, it is unpredictable to an observer and identical at both endpoints.
-- Each direction shapes independently. The reliable session uses stream ID 0 and advances its model on each application record, including padding-only records, but not on handshake or key-update records. Both endpoints use the same configured model parameters, with the receiver's advertised limit bounding each direction.
-- If a peer cannot run the selected model, it MUST reject the profile at negotiation instead of falling back to weaker padding.
+- Each sender seeds its own model with 32 fresh bytes from the host's cryptographic random source, independently of the session key schedule. The seed is not sent to the peer.
+- The sender advances its model on outgoing application records, including padding-only records, but not on handshake or key-update records. The peer's advertised receive limit bounds record size.
+- An endpoint that cannot implement its selected profile's local policy MUST fail negotiation rather than silently fall back.
 
 ### 5.9.2 Size shaping
 
@@ -194,7 +168,7 @@ When cover is due and the application has nothing to send, the sender may emit a
 
 ### 5.9.5 Receiver behavior
 
-The receiver MUST accept any legal sequence of records regardless of shape. It does not need to run the model to decode, only to optionally check whether the peer's sequence matches. A mismatch is not an error because shaping is best effort.
+The receiver MUST accept any legal sequence of records regardless of shape. It does not run or synchronize the sender's model.
 
 ### 5.9.6 Evaluation
 

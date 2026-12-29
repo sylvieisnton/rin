@@ -24,13 +24,6 @@ impl ProfileId {
     pub const HTTPS_WS: Self = Self(1);
     pub const H2_STREAM: Self = Self(2);
     pub const QUIC_WEBTRANSPORT: Self = Self(3);
-    pub const H3_WEBSOCKET: Self = Self(4);
-    pub const VIDEO_DASH: Self = Self(5);
-    pub const DOQ: Self = Self(6);
-    pub const MQTT_WS: Self = Self(7);
-    pub const RPC_JSON: Self = Self(8);
-    pub const STUN_TURN: Self = Self(9);
-    pub const SMTP_SUBMIT: Self = Self(10);
 
     pub const fn new(value: u8) -> Self {
         Self(value)
@@ -41,11 +34,11 @@ impl ProfileId {
     }
 
     pub const fn is_standard(self) -> bool {
-        self.0 <= 10
+        self.0 <= 3
     }
 
     pub const fn is_reserved(self) -> bool {
-        self.0 >= 16 && self.0 <= 31
+        self.0 >= 4 && self.0 <= 31
     }
 
     pub const fn is_private(self) -> bool {
@@ -64,15 +57,8 @@ pub const fn profile_info(id: ProfileId) -> Option<ProfileInfo> {
     let (name, carrier) = match id.0 {
         0 => ("none", "any"),
         1 => ("https-ws", "WebSocket over TLS"),
-        2 => ("h2-stream", "TLS/TCP or WebTransport"),
+        2 => ("h2-stream", "HTTP/2 over TLS"),
         3 => ("quic-webtransport", "WebTransport"),
-        4 => ("h3-websocket", "WebSocket over HTTP/3"),
-        5 => ("video-dash", "WebSocket or WebTransport"),
-        6 => ("doq", "TLS/TCP or QUIC stream"),
-        7 => ("mqtt-ws", "WebSocket over TLS"),
-        8 => ("rpc-json", "WebSocket over TLS"),
-        9 => ("stun-turn", "UDP/TCP/TLS"),
-        10 => ("smtp-submit", "TLS/TCP"),
         _ => return None,
     };
     Some(ProfileInfo { id, name, carrier })
@@ -284,36 +270,6 @@ fn domain_separated_seed(source_seed: &[u8; 32], domain_tag: u8) -> [u8; 32] {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrafficDirection {
-    ClientToServer,
-    ServerToClient,
-}
-
-impl TrafficDirection {
-    pub const fn as_bytes(self) -> &'static [u8] {
-        match self {
-            Self::ClientToServer => b"c2s",
-            Self::ServerToClient => b"s2c",
-        }
-    }
-}
-
-#[cfg(feature = "crypto")]
-pub fn shape_seed(
-    secret: &[u8; 32],
-    flow_or_stream_id: u64,
-    direction: TrafficDirection,
-) -> Result<[u8; 32], ShapingError> {
-    let mut expanded = [0u8; 32];
-    crate::crypto::hkdf_expand(secret, b"shape", &mut expanded)
-        .map_err(|_| ShapingError::SeedDerivation)?;
-    let mut data = Vec::new();
-    crate::varint::encode_into(flow_or_stream_id, &mut data).map_err(ShapingError::Encode)?;
-    data.extend_from_slice(direction.as_bytes());
-    crate::crypto::hmac_sha256(&expanded, &data).map_err(|_| ShapingError::SeedDerivation)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShapingError {
     InvalidMaxRecordSize { size: u32 },
     InvalidQuantum { size: u16 },
@@ -333,6 +289,5 @@ pub enum ShapingError {
     InvalidTimingHint { value: u8 },
     UnpaddableGap { bytes_to_fill: usize },
     UnsupportedShapeModel { name: &'static str, version: u16 },
-    SeedDerivation,
     Encode(crate::varint::EncodeError),
 }

@@ -4,7 +4,7 @@
 
 RIN-SEC protects the client-to-relay hop with server authentication, client proof of possession, credential confidentiality, record integrity, and forward secrecy. The relay is an authorized party that terminates the secure channel and forwards traffic, so it can see IP headers and TCP or UDP destination names and ports. It cannot see application TLS contents carried inside IP packets.
 
-End-to-end security is the application's responsibility. Use TLS, QUIC, IPsec, or another end-to-end protocol inside the tunnel when destinations and contents MUST stay hidden from the relay.
+End-to-end security is the application's responsibility. TLS, QUIC, or IPsec inside the tunnel can protect application contents from the relay, but does not hide the addresses and other routing metadata the relay needs to forward that traffic.
 
 ## 14.2 Threats and mitigations
 
@@ -15,7 +15,7 @@ End-to-end security is the application's responsibility. Use TLS, QUIC, IPsec, o
 | Server impersonation | Pinned or HTTPS-authenticated Ed25519 identity key |
 | Token theft and replay | `cnf` proof of possession, fresh ephemeral per CLIENT_HELLO, `jti` revocation |
 | Handshake replay | Fresh client and server ephemerals, keys bound to transcript |
-| Cross-protocol signature reuse | Distinct `rin-auth-v1`, `rin-sh-v1`, and `rin-retry-v1` labels |
+| Cross-protocol signature reuse | Distinct `rin-auth-v1`, `rin-sh-v1`, `rin-retry-v1`, and `rin-discovery-v1` labels |
 | SSRF / DNS rebinding | Server-side resolution, full answer validation, single vetted dial address |
 | Cross-tenant access | Exact source and destination checks, reserved addresses, no mesh |
 | Fragment evasion | RIN reassembly with overlap checks, validate the complete IP packet |

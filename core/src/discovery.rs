@@ -13,6 +13,7 @@ pub const SIGNATURE_HEADER: &str = "Rin-Signature";
 pub const MAX_DISCOVERY_SIZE: usize = 65_536;
 pub const MAX_PROFILES: usize = 32;
 pub const MANDATORY_CIPHER_SUITE: u16 = 1;
+const DISCOVERY_SIGNATURE_LABEL: &[u8] = b"rin-discovery-v1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Discovery {
@@ -21,6 +22,9 @@ pub struct Discovery {
     pub audience: String,
     pub identity_key: [u8; 32],
     pub token_key: [u8; 32],
+    pub sequence: u64,
+    pub issued_at: u64,
+    pub expires_at: u64,
     pub endpoints: BTreeMap<String, String>,
     pub features: Vec<String>,
     pub cipher_suites: Vec<u16>,
@@ -52,7 +56,7 @@ impl Discovery {
     pub fn sign(&self, identity_private: &[u8; 32]) -> Result<(Vec<u8>, String), DiscoveryError> {
         let body = serde_json::to_vec(&RawDiscovery::from(self))
             .map_err(|_| DiscoveryError::InvalidDocument)?;
-        let signature = ed25519_sign(identity_private, &body);
+        let signature = ed25519_sign(identity_private, &signature_input(&body)?);
         let header = format!("ed25519={}", URL_SAFE_NO_PAD.encode(signature));
         Self::verify(&body, &header, &ed25519_public(identity_private))?;
         Ok((body, header))
@@ -64,12 +68,23 @@ impl Discovery {
         trusted_identity: &[u8; 32],
     ) -> Result<Self, DiscoveryError> {
         let signature = parse_signature(signature_header)?;
-        ed25519_verify(trusted_identity, body, &signature).map_err(DiscoveryError::Crypto)?;
+        ed25519_verify(trusted_identity, &signature_input(body)?, &signature)
+            .map_err(DiscoveryError::Crypto)?;
         let document = Self::parse(body)?;
         if document.identity_key != *trusted_identity {
             return Err(DiscoveryError::IdentityMismatch);
         }
         Ok(document)
+    }
+
+    pub fn validate_at(&self, now: u64) -> Result<(), DiscoveryError> {
+        if now < self.issued_at {
+            return Err(DiscoveryError::NotYetValid);
+        }
+        if now >= self.expires_at {
+            return Err(DiscoveryError::Expired);
+        }
+        Ok(())
     }
 }
 
@@ -109,8 +124,10 @@ impl DiscoveryCache {
         Self::default()
     }
 
-    pub fn get(&self, origin: &str) -> Option<&CachedDiscovery> {
-        self.entries.get(origin)
+    pub fn get(&self, origin: &str, now: u64) -> Option<&CachedDiscovery> {
+        self.entries
+            .get(origin)
+            .filter(|entry| entry.document.validate_at(now).is_ok())
     }
 
     pub fn remove(&mut self, origin: &str) -> Option<CachedDiscovery> {
@@ -123,13 +140,33 @@ impl DiscoveryCache {
         body: &[u8],
         signature_header: &str,
         pinned: Option<&[u8; 32]>,
+        now: u64,
+    ) -> Result<&Discovery, DiscoveryError> {
+        self.store(origin, body, signature_header, pinned, Some(now))
+    }
+
+    pub fn restore(
+        &mut self,
+        origin: &str,
+        body: &[u8],
+        signature_header: &str,
+        pinned: Option<&[u8; 32]>,
+    ) -> Result<&Discovery, DiscoveryError> {
+        self.store(origin, body, signature_header, pinned, None)
+    }
+
+    fn store(
+        &mut self,
+        origin: &str,
+        body: &[u8],
+        signature_header: &str,
+        pinned: Option<&[u8; 32]>,
+        now: Option<u64>,
     ) -> Result<&Discovery, DiscoveryError> {
         validate_origin(origin)?;
         let signature = parse_signature(signature_header)?;
-        let cached_identity = self
-            .entries
-            .get(origin)
-            .map(|cached| cached.document.identity_key);
+        let cached = self.entries.get(origin);
+        let cached_identity = cached.map(|cached| cached.document.identity_key);
         let identity = match (pinned, cached_identity) {
             (Some(pinned), Some(cached)) if *pinned != cached => {
                 return Err(DiscoveryError::IdentityMismatch);
@@ -138,21 +175,31 @@ impl DiscoveryCache {
             (None, Some(cached)) => cached,
             (None, None) => Discovery::parse(body)?.identity_key,
         };
-        ed25519_verify(&identity, body, &signature).map_err(DiscoveryError::Crypto)?;
+        ed25519_verify(&identity, &signature_input(body)?, &signature)
+            .map_err(DiscoveryError::Crypto)?;
         let document = Discovery::parse(body)?;
         if document.identity_key != identity {
             return Err(DiscoveryError::IdentityMismatch);
         }
-        self.entries.insert(
-            origin.to_owned(),
-            CachedDiscovery {
+        if let Some(now) = now {
+            document.validate_at(now)?;
+        }
+        if let Some(cached) = cached
+            && (document.sequence < cached.document.sequence
+                || (document.sequence == cached.document.sequence && body != cached.body))
+        {
+            return Err(DiscoveryError::StaleSequence);
+        }
+        let entry = self
+            .entries
+            .entry(origin.to_owned())
+            .insert_entry(CachedDiscovery {
                 origin: origin.to_owned(),
                 body: body.to_vec(),
                 signature,
                 document,
-            },
-        );
-        Ok(&self.entries.get(origin).expect("just inserted").document)
+            });
+        Ok(&entry.into_mut().document)
     }
 }
 
@@ -164,6 +211,9 @@ struct RawDiscovery {
     audience: String,
     identity_key: String,
     token_key: String,
+    sequence: u64,
+    issued_at: u64,
+    expires_at: u64,
     endpoints: BTreeMap<String, String>,
     #[serde(default)]
     features: Vec<String>,
@@ -191,6 +241,9 @@ impl From<&Discovery> for RawDiscovery {
             audience: document.audience.clone(),
             identity_key: URL_SAFE_NO_PAD.encode(document.identity_key),
             token_key: URL_SAFE_NO_PAD.encode(document.token_key),
+            sequence: document.sequence,
+            issued_at: document.issued_at,
+            expires_at: document.expires_at,
             endpoints: document.endpoints.clone(),
             features: document.features.clone(),
             cipher_suites: document.cipher_suites.clone(),
@@ -215,6 +268,9 @@ impl RawDiscovery {
         }
         if self.audience.is_empty() {
             return Err(DiscoveryError::InvalidField("audience"));
+        }
+        if self.issued_at >= self.expires_at {
+            return Err(DiscoveryError::InvalidField("expires_at"));
         }
         let identity_key =
             decode_key(&self.identity_key).ok_or(DiscoveryError::InvalidKey("identity_key"))?;
@@ -271,6 +327,9 @@ impl RawDiscovery {
             audience: self.audience,
             identity_key,
             token_key,
+            sequence: self.sequence,
+            issued_at: self.issued_at,
+            expires_at: self.expires_at,
             endpoints: self.endpoints,
             features: self.features,
             cipher_suites: self.cipher_suites,
@@ -278,6 +337,16 @@ impl RawDiscovery {
             profiles,
         })
     }
+}
+
+fn signature_input(body: &[u8]) -> Result<Vec<u8>, DiscoveryError> {
+    if body.len() > MAX_DISCOVERY_SIZE {
+        return Err(DiscoveryError::TooLarge { size: body.len() });
+    }
+    let mut input = Vec::with_capacity(DISCOVERY_SIGNATURE_LABEL.len() + body.len());
+    input.extend_from_slice(DISCOVERY_SIGNATURE_LABEL);
+    input.extend_from_slice(body);
+    Ok(input)
 }
 
 fn decode_key(input: &str) -> Option<[u8; 32]> {
@@ -327,5 +396,8 @@ pub enum DiscoveryError {
     InsecureOrigin,
     UnsupportedSignature,
     IdentityMismatch,
+    NotYetValid,
+    Expired,
+    StaleSequence,
     Crypto(CryptoError),
 }

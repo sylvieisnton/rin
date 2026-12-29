@@ -26,13 +26,11 @@ pub mod varint;
 
 #[cfg(feature = "crypto")]
 pub use auth::{RetryPolicy, ServerAuthConfig, ServerAuthError, VerifiedClient};
-#[cfg(feature = "crypto")]
-pub use camouflage::shape_seed;
 pub use camouflage::{
     CarrierShape, CompletedCover, CoverPhase, CoverStep, CoverTraffic, DEFAULT_BUCKETS,
     DEFAULT_SHAPE_MODEL, PaddingMode, ProfileId, ProfileInfo, ProfilePolicy, RecordSizer,
     SelectedProfile, ShapeModel, Shaper, ShapingConfig, ShapingError, SizeBucket, TimingMode,
-    TimingModel, TrafficDirection, pad_to, profile_info, select_profile,
+    TimingModel, pad_to, profile_info, select_profile,
 };
 pub use carrier::{
     Carrier, CarrierClass, CarrierError, DEFAULT_SUBPROTOCOL, MAX_RECORD_HEADER_SIZE,
@@ -53,15 +51,16 @@ pub use discovery::{
     DiscoveryError, DiscoveryProfile, MAX_DISCOVERY_SIZE, MAX_PROFILES, SIGNATURE_HEADER,
 };
 pub use error::ErrorCode;
-pub use frame::{Direction, Frame, FrameError, Urgency, frames};
+pub use frame::{Direction, Frame, FrameError, StreamCutoffs, Urgency, frames};
 pub use handshake::{
     AuthMethod, ClientHello, Handshake, HandshakeClose, HandshakeError, Retry, ServerHello,
 };
 pub use ip::{
     Capsule, CapsuleError, CapsuleReader, ConfigError, Control, ControlError, DiagnosticLimiter,
-    FragmentError, GroupMemberships, GroupStatus, IpConfig, IpConfigEntry, IpDelivery, IpFlow,
-    IpFragment, IpFragmenter, IpPacket, IpPacketError, IpPrefix, IpReassembler, LeaseError,
-    LeaseExpiry, LeasePolicy, MAX_CONTROL_SIZE, MAX_GROUPS,
+    FragmentError, GroupMemberships, GroupStatus, IpConfig, IpConfigEntry, IpConfigUpdate,
+    IpDelivery, IpFlow, IpFragment, IpFragmenter, IpPacket, IpPacketError, IpPrefix, IpReassembler,
+    LeaseError, LeaseExpiry, LeasePolicy, MAX_CONFIG_UPDATE_SIZE, MAX_CONTROL_SIZE, MAX_GROUPS,
+    MAX_IP_CONFIG_SIZE,
 };
 pub use mux::{
     Mux, MuxError, MuxEvent, MuxLimits, Priority, RecvState, Role, SendState, StreamId, StreamState,

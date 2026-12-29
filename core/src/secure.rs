@@ -472,17 +472,26 @@ fn datagram_nonce(init_vect: &[u8; 12], packet_number: u32) -> [u8; 12] {
     nonce
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+const REPLAY_WINDOW_SIZE: u32 = 2048;
+const REPLAY_WORDS: usize = (REPLAY_WINDOW_SIZE / u64::BITS + 1) as usize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReplayWindow {
     highest: Option<u32>,
-    bitmap: u64,
+    bitmap: [u64; REPLAY_WORDS],
+}
+
+impl Default for ReplayWindow {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ReplayWindow {
     pub const fn new() -> Self {
         Self {
             highest: None,
-            bitmap: 0,
+            bitmap: [0; REPLAY_WORDS],
         }
     }
 
@@ -493,30 +502,39 @@ impl ReplayWindow {
         if packet_number > highest {
             return true;
         }
-        let distance = highest - packet_number;
-        distance < 64 && self.bitmap & (1u64 << distance) == 0
+        highest - packet_number < REPLAY_WINDOW_SIZE
+            && self.bitmap[Self::word(packet_number)] & Self::bit(packet_number) == 0
     }
 
     pub fn mark(&mut self, packet_number: u32) {
-        let Some(highest) = self.highest else {
-            self.highest = Some(packet_number);
-            self.bitmap = 1;
+        if !self.accepts(packet_number) {
             return;
-        };
-        if packet_number > highest {
-            let shift = packet_number - highest;
-            self.bitmap = if shift >= 64 {
-                1
-            } else {
-                (self.bitmap << shift) | 1
-            };
-            self.highest = Some(packet_number);
-        } else {
-            let distance = highest - packet_number;
-            if distance < 64 {
-                self.bitmap |= 1u64 << distance;
-            }
         }
+        if let Some(highest) = self.highest {
+            if packet_number > highest {
+                if packet_number - highest >= REPLAY_WINDOW_SIZE {
+                    self.bitmap.fill(0);
+                } else {
+                    let previous_word = highest / u64::BITS;
+                    let current_word = packet_number / u64::BITS;
+                    for word in previous_word + 1..=current_word {
+                        self.bitmap[word as usize % REPLAY_WORDS] = 0;
+                    }
+                }
+                self.highest = Some(packet_number);
+            }
+        } else {
+            self.highest = Some(packet_number);
+        }
+        self.bitmap[Self::word(packet_number)] |= Self::bit(packet_number);
+    }
+
+    const fn word(packet_number: u32) -> usize {
+        (packet_number / u64::BITS) as usize % REPLAY_WORDS
+    }
+
+    const fn bit(packet_number: u32) -> u64 {
+        1 << (packet_number % u64::BITS)
     }
 }
 

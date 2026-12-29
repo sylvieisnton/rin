@@ -25,6 +25,7 @@ pub(super) struct Datagrams {
     send: Epoch,
     receive: ReceiveEpoch,
     previous: Option<(ReceiveEpoch, Instant)>,
+    next_receive: Option<ReceiveEpoch>,
     transmitted_generation: u32,
     send_limit: usize,
     receive_limit: u32,
@@ -104,11 +105,10 @@ impl ReceiveEpoch {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let (key, iv) = datagram_flow_keys(&self.epoch.secret, record.flow_id())?;
-                entry.insert(ReceiveFlow {
-                    key,
-                    iv,
-                    replay: ReplayWindow::new(),
-                })
+                let mut replay = ReplayWindow::new();
+                let payload = open_datagram(record, &key, &iv, &mut replay)?;
+                entry.insert(ReceiveFlow { key, iv, replay });
+                return Ok(payload);
             }
         };
         open_datagram(record, &flow.key, &flow.iv, &mut flow.replay)
@@ -132,7 +132,10 @@ impl Datagrams {
     }
 
     pub(super) fn advance_receive(&mut self, now: Instant) -> Result<(), SecureError> {
-        let next = ReceiveEpoch::new(self.receive.epoch.next()?);
+        let next = match self.next_receive.take() {
+            Some(next) => next,
+            None => ReceiveEpoch::new(self.receive.epoch.next()?),
+        };
         let previous = std::mem::replace(&mut self.receive, next);
         self.previous = Some((previous, now));
         Ok(())
@@ -152,6 +155,9 @@ impl Datagrams {
         };
         self.streams.remove(&flow.stream_id);
         self.receive.flows.remove(&flow_id);
+        if let Some(next) = &mut self.next_receive {
+            next.flows.remove(&flow_id);
+        }
         if let Some((previous, _)) = &mut self.previous {
             previous.flows.remove(&flow_id);
         }
@@ -196,6 +202,7 @@ impl Session {
             send: Epoch::new(send)?,
             receive: ReceiveEpoch::new(Epoch::new(receive)?),
             previous: None,
+            next_receive: None,
             transmitted_generation: 0,
             send_limit,
             receive_limit,
@@ -403,7 +410,6 @@ impl Session {
             payload,
         )?;
         send.next_packet += 1;
-        self.touch();
         Ok(record)
     }
 
@@ -447,8 +453,19 @@ impl Session {
         {
             return Ok(None);
         }
-        let epoch = if record.generation() == u64::from(datagrams.receive.epoch.generation) {
+        let current_generation = u64::from(datagrams.receive.epoch.generation);
+        let epoch = if record.generation() == current_generation {
             &mut datagrams.receive
+        } else if record.generation() == current_generation + 1
+            && record.generation() <= u64::from(u32::MAX)
+        {
+            if datagrams.next_receive.is_none() {
+                datagrams.next_receive = Some(ReceiveEpoch::new(datagrams.receive.epoch.next()?));
+            }
+            let Some(next) = &mut datagrams.next_receive else {
+                return Ok(None);
+            };
+            next
         } else if let Some((previous, _)) = &mut datagrams.previous
             && record.generation() == u64::from(previous.epoch.generation)
         {
@@ -459,10 +476,10 @@ impl Session {
         match epoch.open(&record) {
             Ok(payload) if payload.is_empty() && !accepts_empty => Ok(None),
             Ok(payload) => {
-                self.touch();
+                self.note_receive();
                 Ok(Some(SessionEvent::Datagram { flow_id, payload }))
             }
-            Err(SecureError::Replay) => Ok(None),
+            Err(SecureError::Replay | SecureError::Crypto(CryptoError::Aead)) => Ok(None),
             Err(error) => {
                 self.state = SessionState::Closed;
                 self.datagrams = None;

@@ -6,11 +6,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU64;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use rin_core::varint;
 use rin_core::{
-    ConfigError, Control, DiagnosticLimiter, ErrorCode, GroupFilter, GroupMemberships, GroupStatus,
-    IpConfig, IpConfigEntry, IpDelivery, IpFamily, IpGroup, IpPrefix, LeaseError, LeaseExpiry,
-    LeasePolicy, VARINT_MAX, pairs,
+    Control, DiagnosticLimiter, ErrorCode, GroupFilter, GroupMemberships, GroupStatus, IpConfig,
+    IpConfigEntry, IpConfigUpdate, IpDelivery, IpFamily, IpGroup, IpPrefix, LeaseError,
+    LeaseExpiry, LeasePolicy,
 };
 
 use crate::error::ClientError;
@@ -106,9 +105,9 @@ impl Lease {
             Control::SetMtu(mtu) => {
                 let mut update = Vec::new();
                 IpConfig::encode(&[IpConfigEntry::Mtu(mtu)], &mut update)?;
-                self.update(&update)?;
+                self.update(IpConfigUpdate::parse(&update)?)?;
             }
-            Control::ConfigUpdate(update) => self.update(update.as_bytes())?,
+            Control::ConfigUpdate(update) => self.update(update)?,
             Control::GroupStatus {
                 group,
                 status,
@@ -147,14 +146,9 @@ impl Lease {
         self.host.unroute_group(group)
     }
 
-    fn update(&mut self, update: &[u8]) -> Result<(), ClientError> {
-        let config = merge(&self.config, update)?;
-        let parsed = IpConfig::parse(&config)?;
-        let (_, delivery) = parsed.flow_parameters()?;
-        if delivery != self.delivery {
-            return Err(ConfigError::InvalidDelivery(delivery.to_u8()).into());
-        }
-        self.host.update(parsed)?;
+    fn update(&mut self, update: IpConfigUpdate<'_>) -> Result<(), ClientError> {
+        let config = update.apply(IpConfig::parse(&self.config)?)?;
+        self.host.update(IpConfig::parse(&config)?)?;
         self.load(config)
     }
 
@@ -224,35 +218,4 @@ fn group_address(group: &IpGroup<'_>) -> Option<IpAddr> {
         IpFamily::Ipv4 => <[u8; 4]>::try_from(group.group).ok().map(IpAddr::from),
         IpFamily::Ipv6 => <[u8; 16]>::try_from(group.group).ok().map(IpAddr::from),
     }
-}
-
-fn merge(current: &[u8], update: &[u8]) -> Result<Vec<u8>, ClientError> {
-    let mut replaced = Vec::new();
-    for pair in pairs(update) {
-        replaced.push(
-            pair.map_err(|_| ClientError::InvalidRequest)?
-                .into_parts()
-                .0,
-        );
-    }
-    let mut merged = Vec::new();
-    for pair in pairs(current) {
-        let (ty, value) = pair.map_err(|_| ClientError::InvalidRequest)?.into_parts();
-        if !replaced.contains(&ty) {
-            put_pair(&mut merged, ty, value)?;
-        }
-    }
-    merged.extend_from_slice(update);
-    Ok(merged)
-}
-
-fn put_pair(out: &mut Vec<u8>, ty: u64, value: &[u8]) -> Result<(), ClientError> {
-    let length = value.len() as u64;
-    if ty > VARINT_MAX || length > VARINT_MAX {
-        return Err(ClientError::InvalidRequest);
-    }
-    varint::encode_into(ty, out).map_err(|_| ClientError::InvalidRequest)?;
-    varint::encode_into(length, out).map_err(|_| ClientError::InvalidRequest)?;
-    out.extend_from_slice(value);
-    Ok(())
 }

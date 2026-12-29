@@ -1,5 +1,5 @@
 use crate::error::ErrorCode;
-use crate::frame::{Direction, Urgency};
+use crate::frame::{Direction, StreamCutoffs, Urgency};
 
 use super::stream::StreamId;
 
@@ -24,7 +24,7 @@ pub enum MuxEvent<'a> {
         ack: bool,
     },
     GoAway {
-        last_stream_id: u64,
+        cutoffs: StreamCutoffs,
         code: ErrorCode,
         reason: &'a [u8],
     },

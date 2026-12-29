@@ -15,21 +15,6 @@ pub enum CoverStep<'a> {
         subprotocol: &'a str,
     },
     HttpResponse,
-    VideoInit,
-    VideoSegment,
-    DnsMessage,
-    MqttConnect,
-    MqttConnack,
-    JsonRequest,
-    JsonResponse,
-    StunBinding,
-    TurnAllocation,
-    TurnPermission,
-    SmtpGreeting,
-    SmtpAuth,
-    SmtpMail,
-    SmtpRecipient,
-    SmtpData,
 }
 
 #[derive(Debug)]
@@ -43,7 +28,6 @@ enum CoverState {
     Tls,
     Request,
     Response,
-    Exchange(u8),
     Complete,
     Failed,
 }
@@ -81,22 +65,17 @@ impl<'a> CoverPhase<'a> {
     }
 
     fn transition(&self, step: CoverStep<'_>) -> Option<CoverState> {
-        use CoverState::{Complete, Exchange, Request, Response, Tls};
-        use CoverStep::*;
+        use CoverState::{Complete, Request, Response, Tls};
         let profile = self.shape.profile();
         match (self.state, step) {
             (Tls, CoverStep::Tls { server_name, alpn })
                 if self.shape.server_name() == server_name && valid_alpn(profile, alpn) =>
             {
-                Some(if self.shape.path().is_some() {
-                    Request
-                } else {
-                    Exchange(0)
-                })
+                Some(Request)
             }
             (
                 Request,
-                HttpRequest {
+                CoverStep::HttpRequest {
                     method,
                     path,
                     headers,
@@ -104,54 +83,15 @@ impl<'a> CoverPhase<'a> {
             ) if valid_method(profile, method) && self.shape.matches_request(path, headers) => {
                 Some(Response)
             }
-            (Response, WebSocketUpgrade { subprotocol })
-                if self.shape.subprotocol() == Some(subprotocol)
-                    && profile != ProfileId::RPC_JSON =>
+            (Response, CoverStep::WebSocketUpgrade { subprotocol })
+                if self.shape.subprotocol() == Some(subprotocol) =>
             {
-                Some(if profile == ProfileId::MQTT_WS {
-                    Exchange(0)
-                } else {
-                    Complete
-                })
+                Some(Complete)
             }
-            (Response, HttpResponse)
-                if matches!(
-                    profile,
-                    ProfileId::H2_STREAM | ProfileId::QUIC_WEBTRANSPORT | ProfileId::VIDEO_DASH
-                ) =>
+            (Response, CoverStep::HttpResponse)
+                if matches!(profile, ProfileId::H2_STREAM | ProfileId::QUIC_WEBTRANSPORT) =>
             {
-                Some(if profile == ProfileId::VIDEO_DASH {
-                    Exchange(0)
-                } else {
-                    Complete
-                })
-            }
-            (Response, WebSocketUpgrade { subprotocol })
-                if profile == ProfileId::RPC_JSON
-                    && self.shape.subprotocol() == Some(subprotocol) =>
-            {
-                Some(Exchange(0))
-            }
-            (Exchange(index), step) => {
-                let steps: &[CoverStep<'_>] = match profile {
-                    ProfileId::VIDEO_DASH => &[VideoInit, VideoSegment],
-                    ProfileId::DOQ => &[DnsMessage],
-                    ProfileId::MQTT_WS => &[MqttConnect, MqttConnack],
-                    ProfileId::RPC_JSON => &[JsonRequest, JsonResponse],
-                    ProfileId::STUN_TURN => &[StunBinding, TurnAllocation, TurnPermission],
-                    ProfileId::SMTP_SUBMIT => {
-                        &[SmtpGreeting, SmtpAuth, SmtpMail, SmtpRecipient, SmtpData]
-                    }
-                    _ => return None,
-                };
-                let next = index + 1;
-                (steps.get(usize::from(index)) == Some(&step)).then_some(
-                    if usize::from(next) == steps.len() {
-                        Complete
-                    } else {
-                        Exchange(next)
-                    },
-                )
+                Some(Complete)
             }
             _ => None,
         }
@@ -160,24 +100,18 @@ impl<'a> CoverPhase<'a> {
 
 fn valid_method(profile: ProfileId, method: &str) -> bool {
     match profile {
-        ProfileId::HTTPS_WS | ProfileId::MQTT_WS | ProfileId::RPC_JSON | ProfileId::VIDEO_DASH => {
-            method == "GET"
-        }
+        ProfileId::HTTPS_WS => method == "GET",
         ProfileId::H2_STREAM => matches!(method, "CONNECT" | "POST"),
-        ProfileId::QUIC_WEBTRANSPORT | ProfileId::H3_WEBSOCKET => method == "CONNECT",
+        ProfileId::QUIC_WEBTRANSPORT => method == "CONNECT",
         _ => false,
     }
 }
 
 fn valid_alpn(profile: ProfileId, alpn: &str) -> bool {
     match profile {
-        ProfileId::HTTPS_WS | ProfileId::MQTT_WS | ProfileId::RPC_JSON => alpn == "http/1.1",
+        ProfileId::HTTPS_WS => alpn == "http/1.1",
         ProfileId::H2_STREAM => alpn == "h2",
-        ProfileId::QUIC_WEBTRANSPORT | ProfileId::H3_WEBSOCKET => alpn == "h3",
-        ProfileId::VIDEO_DASH => matches!(alpn, "h2" | "h3"),
-        ProfileId::DOQ => matches!(alpn, "doq" | "dot"),
-        ProfileId::STUN_TURN => alpn == "stun.turn",
-        ProfileId::SMTP_SUBMIT => matches!(alpn, "" | "submissions"),
+        ProfileId::QUIC_WEBTRANSPORT => alpn == "h3",
         _ => false,
     }
 }

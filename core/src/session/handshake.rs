@@ -2,9 +2,7 @@ use std::time::Instant;
 
 use super::ClientAuth;
 use crate::auth::{RetryPolicy, ServerAuthConfig};
-use crate::camouflage::{
-    PaddingMode, ProfileId, ProfilePolicy, ShapingError, TimingMode, select_profile,
-};
+use crate::camouflage::{ProfileId, ProfilePolicy, ShapingError, select_profile};
 use crate::crypto::retry::issue_retry_cookie;
 use crate::crypto::{
     auth_key, derive_traffic_secrets, ed25519_public, ed25519_sign, ed25519_verify,
@@ -29,15 +27,7 @@ impl Session {
         selected: u8,
     ) -> Result<(), ShapingError> {
         let required = policy.map_or(ProfileId::NONE, ProfilePolicy::profile);
-        let selected = select_profile(offered, selected, Some(required))?;
-        if let Some(policy) = policy
-            && ((policy.shaping().padding == PaddingMode::Shape)
-                != (selected.padding == PaddingMode::Shape)
-                || (policy.shaping().timing == TimingMode::Shape)
-                    != (selected.timing == TimingMode::Shape))
-        {
-            return Err(ShapingError::ProfilePolicyMismatch);
-        }
+        select_profile(offered, selected, Some(required))?;
         Ok(())
     }
 
@@ -142,7 +132,7 @@ impl Session {
         self.recv_cipher = Some(RecordCipher::new(traffic.c2s)?);
         self.configure_datagrams(&local, &peer)?;
         if let Some(policy) = &self.profile_policy {
-            self.install_shaping(policy.shaping().clone(), local.max_record_size())?;
+            self.install_shaping(policy.shaping().clone(), policy.seed())?;
         }
         let own_finished = verify_data(&traffic.s2c, &transcript)?;
         self.queue_protected(RecordType::FINISHED, own_finished.to_vec())?;
@@ -173,7 +163,9 @@ impl Session {
             SessionState::WaitServerHello => self.receive_server_hello(record, events),
             SessionState::WaitFinished => self.receive_finished(record, events),
             SessionState::Established | SessionState::Draining => {
-                self.receive_protected(record, events)
+                self.receive_protected(record, events)?;
+                self.note_receive();
+                Ok(())
             }
             SessionState::Closing | SessionState::Closed => Ok(()),
         }
@@ -362,7 +354,7 @@ impl Session {
                 if !self.reject_profile
                     && let Some(policy) = &self.profile_policy
                 {
-                    self.install_shaping(policy.shaping().clone(), local.max_record_size())?;
+                    self.install_shaping(policy.shaping().clone(), policy.seed())?;
                 }
                 self.state = SessionState::WaitFinished;
                 Ok(())
@@ -404,7 +396,14 @@ impl Session {
                     let own_finished = verify_data(&traffic.c2s, &self.transcript)?;
                     self.queue_protected(RecordType::FINISHED, own_finished.to_vec())?;
                 }
+                let peer = SessionParams::parse(&self.peer_params)?;
+                self.idle_timeout =
+                    self.idle_timeout
+                        .min(std::time::Duration::from_millis(u64::from(
+                            peer.idle_timeout_ms(),
+                        )));
                 self.state = SessionState::Established;
+                self.note_receive();
                 if self.reject_profile {
                     self.close(ErrorCode::UNSUPPORTED, &[])?;
                     events.push(SessionEvent::HandshakeFailed {
@@ -448,9 +447,6 @@ impl Session {
     ) -> Result<(), SessionError> {
         if !ty.is_application() {
             return Err(SessionError::UnexpectedRecordType(ty.to_u8()));
-        }
-        if let Some(recv_shaper) = self.recv_shaper.as_mut() {
-            recv_shaper.observe_received(plaintext.len());
         }
         for frame in frames(plaintext) {
             let frame = frame?;

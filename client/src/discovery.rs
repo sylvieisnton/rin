@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -19,7 +19,7 @@ use hyper::header::{CONTENT_ENCODING, CONTENT_TYPE, LOCATION};
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use rin_core::{
-    DISCOVERY_MEDIA_TYPE, Discovery, DiscoveryCache, MAX_DISCOVERY_SIZE, ProfileId,
+    DISCOVERY_MEDIA_TYPE, Discovery, DiscoveryCache, DiscoveryError, MAX_DISCOVERY_SIZE, ProfileId,
     SIGNATURE_HEADER, SubprotocolPolicy,
 };
 use ruzstd::decoding::StreamingDecoder;
@@ -117,6 +117,10 @@ async fn obtain_document(
     let fetched = tokio::time::timeout(DISCOVERY_TIMEOUT, fetch(tls, origin))
         .await
         .unwrap_or(Err(ClientError::DiscoveryTimeout));
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| DiscoveryError::NotYetValid)?
+        .as_secs();
     match fetched {
         Ok(signed) => {
             let document = cache
@@ -125,6 +129,7 @@ async fn obtain_document(
                     &signed.body,
                     &signed.signature,
                     pinned_identity,
+                    now,
                 )?
                 .clone();
             if let Some(path) = &config.discovery_cache {
@@ -139,7 +144,7 @@ async fn obtain_document(
             | ClientError::Http2(_)
             | ClientError::DiscoveryTimeout),
         ) => cache
-            .get(&origin_url)
+            .get(&origin_url, now)
             .map(|cached| cached.document().clone())
             .ok_or(error),
         Err(error) => Err(error),
@@ -405,7 +410,7 @@ fn load_cache(
         return Ok(());
     }
     let body = URL_SAFE_NO_PAD.decode(raw.body).map_err(|_| malformed())?;
-    cache.verify_and_store(origin_url, &body, &raw.signature, pinned_identity)?;
+    cache.restore(origin_url, &body, &raw.signature, pinned_identity)?;
     Ok(())
 }
 

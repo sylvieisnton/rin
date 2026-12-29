@@ -3,8 +3,7 @@ use std::time::{Duration, Instant};
 
 use crate::auth::VerifiedClient;
 use crate::camouflage::{
-    PaddingMode, ProfileId, ProfilePolicy, Shaper, ShapingConfig, ShapingError, TimingMode,
-    TrafficDirection, pad_to, shape_seed,
+    PaddingMode, ProfileId, ProfilePolicy, Shaper, ShapingConfig, ShapingError, TimingMode, pad_to,
 };
 use crate::crypto::TrafficSecrets;
 use crate::frame::{Frame, frames};
@@ -68,14 +67,13 @@ pub struct Session {
     pending_frames: VecDeque<Vec<u8>>,
     send_max_record_size: usize,
     shaper: Option<Shaper>,
-    recv_shaper: Option<Shaper>,
     send_deadline: Option<Instant>,
     last_application: Option<Instant>,
     profile_policy: Option<ProfilePolicy>,
     reject_profile: bool,
     close_queued: bool,
     idle_timeout: Duration,
-    last_activity: Instant,
+    last_receive: Instant,
 }
 
 impl Session {
@@ -131,14 +129,13 @@ impl Session {
             pending_frames: VecDeque::new(),
             send_max_record_size: 16_384,
             shaper: None,
-            recv_shaper: None,
             send_deadline: None,
             last_application: None,
             profile_policy: policy,
             reject_profile: false,
             close_queued: false,
             idle_timeout,
-            last_activity: Instant::now(),
+            last_receive: Instant::now(),
         };
         session.queue_client_hello()?;
         Ok(session)
@@ -190,14 +187,13 @@ impl Session {
             pending_frames: VecDeque::new(),
             send_max_record_size: 16_384,
             shaper: None,
-            recv_shaper: None,
             send_deadline: None,
             last_application: None,
             profile_policy: policy,
             reject_profile: false,
             close_queued: false,
             idle_timeout,
-            last_activity: Instant::now(),
+            last_receive: Instant::now(),
         }
     }
 
@@ -239,14 +235,18 @@ impl Session {
     }
 
     pub fn idle_deadline(&self) -> Instant {
-        self.last_activity + self.idle_timeout
+        self.last_receive + self.idle_timeout
     }
 
     pub fn is_idle(&self, now: Instant) -> bool {
         now >= self.idle_deadline()
     }
 
-    pub fn enable_shaping(&mut self, shaping_config: ShapingConfig) -> Result<(), SessionError> {
+    pub fn enable_shaping(
+        &mut self,
+        shaping_config: ShapingConfig,
+        seed: [u8; 32],
+    ) -> Result<(), SessionError> {
         if !self.is_established()
             || self.shaper.is_some()
             || self.profile_policy.is_some()
@@ -258,46 +258,20 @@ impl Session {
         {
             return Err(ShapingError::ProfilePolicyMismatch.into());
         }
-        self.install_shaping(shaping_config, self.send_max_record_size as u32)
+        self.install_shaping(shaping_config, seed)
     }
 
     fn install_shaping(
         &mut self,
         mut shaping_config: ShapingConfig,
-        receive_limit: u32,
+        seed: [u8; 32],
     ) -> Result<(), SessionError> {
-        let traffic_secrets = self
-            .traffic
-            .ok_or(SessionError::WrongState { state: self.state })?;
-        let (send_secret, send_direction, recv_secret, recv_direction) = match self.role {
-            Role::Client => (
-                &traffic_secrets.c2s,
-                TrafficDirection::ClientToServer,
-                &traffic_secrets.s2c,
-                TrafficDirection::ServerToClient,
-            ),
-            Role::Server => (
-                &traffic_secrets.s2c,
-                TrafficDirection::ServerToClient,
-                &traffic_secrets.c2s,
-                TrafficDirection::ClientToServer,
-            ),
-        };
-        let send_seed = shape_seed(send_secret, 0, send_direction)?;
-        let recv_seed = shape_seed(recv_secret, 0, recv_direction)?;
-        let mut receive_config = shaping_config.clone();
-        receive_config.max_record_size = receive_config.max_record_size.min(receive_limit);
-        receive_config.quantum =
-            u32::from(receive_config.quantum).min(receive_config.max_record_size) as u16;
         shaping_config.max_record_size = shaping_config
             .max_record_size
             .min(u32::try_from(self.send_max_record_size).unwrap_or(u32::MAX));
         shaping_config.quantum =
             u32::from(shaping_config.quantum).min(shaping_config.max_record_size) as u16;
-        let send = Shaper::new(shaping_config, send_seed)?;
-        let receive = Shaper::new(receive_config, recv_seed)?;
-        self.shaper = Some(send);
-        self.recv_shaper = Some(receive);
+        self.shaper = Some(Shaper::new(shaping_config, seed)?);
         Ok(())
     }
 
@@ -395,9 +369,8 @@ impl Session {
             {
                 datagrams.note_transmitted_update();
             }
-            self.touch();
             if record.ty() == Some(RecordType::APPLICATION) {
-                self.last_application = Some(self.last_activity);
+                self.last_application = Some(Instant::now());
                 self.send_deadline = None;
                 if let Some(send_shaper) = self.shaper.as_mut() {
                     send_shaper.note_sent();
@@ -423,7 +396,6 @@ impl Session {
                 break;
             }
         }
-        self.touch();
         Ok(events)
     }
 
@@ -433,7 +405,6 @@ impl Session {
         varint::encode_into(body.len() as u64, &mut record)?;
         record.extend_from_slice(body);
         self.outbound.push_back(Transmit::Ready(record));
-        self.touch();
         Ok(())
     }
 
@@ -452,7 +423,6 @@ impl Session {
             .ok_or(SessionError::WrongState { state: self.state })?;
         let job = cipher.prepare_seal(ty, plaintext)?;
         self.outbound.push_back(Transmit::Seal(job));
-        self.touch();
         Ok(())
     }
 
@@ -560,8 +530,8 @@ impl Session {
             .ok_or(SessionError::WrongState { state: self.state })
     }
 
-    fn touch(&mut self) {
-        self.last_activity = Instant::now();
+    fn note_receive(&mut self) {
+        self.last_receive = Instant::now();
     }
 }
 

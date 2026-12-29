@@ -13,7 +13,7 @@ The design is intended to minimize per-packet cost without making claims that re
 
 Multiple frames share one record and one AEAD tag. Bulk senders SHOULD fill records up to the maximum when frames are already available. They MUST NOT delay interactive data merely to batch. Flow control updates are batched as described in section 7.4.
 
-On a reliable carrier, all streams share the carrier's byte order.
+On a reliable carrier, all streams share the carrier's order. A loss on that carrier can delay unrelated streams and IP packets. Tunnelling TCP over a TCP carrier also layers retransmission and congestion control, which can hurt throughput and latency on lossy paths. Where available and negotiated, IP datagram delivery avoids reliable-carrier head-of-line blocking for those packets.
 
 Implementations SHOULD:
 - Avoid copying

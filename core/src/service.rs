@@ -1,6 +1,6 @@
 use crate::codec::{ReadError, Reader, pairs};
 use crate::error::ErrorCode;
-use crate::ip::{ConfigError, IpConfig, MAX_GROUPS};
+use crate::ip::{ConfigError, IpConfig, MAX_GROUPS, MAX_IP_CONFIG_SIZE};
 use crate::varint::{self, DecodeError, EncodeError, MAX_VARINT_SIZE};
 
 pub use crate::ip::IpGroup;
@@ -575,7 +575,8 @@ impl<'a> IpResponse<'a> {
     pub fn parse_prefix(input: &'a [u8]) -> Result<(Self, &'a [u8]), ServiceError> {
         let mut reader = Reader::new(input);
         let flow_id = reader.read_varint()?;
-        let config = reader.read_bytes()?;
+        let config_len = reader.read_varint_limited(MAX_IP_CONFIG_SIZE as u64)?;
+        let config = reader.read_exact(config_len as usize)?;
         Ok((Self { flow_id, config }, reader.rest()))
     }
 
@@ -584,6 +585,9 @@ impl<'a> IpResponse<'a> {
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.config.len() > MAX_IP_CONFIG_SIZE {
+            return Err(EncodeError::ValueTooLarge);
+        }
         varint::encode_into(self.flow_id, out)?;
         varint::encode_into(self.config.len() as u64, out)?;
         out.extend_from_slice(self.config);

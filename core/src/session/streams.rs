@@ -201,17 +201,14 @@ impl Session {
         Ok(generation)
     }
 
-    pub fn goaway(
-        &mut self,
-        last_stream_id: u64,
-        code: ErrorCode,
-        reason: &[u8],
-    ) -> Result<(), SessionError> {
+    pub fn goaway(&mut self, code: ErrorCode, reason: &[u8]) -> Result<(), SessionError> {
+        let cutoffs = self.mux_mut()?.peer_cutoffs();
         self.queue_frame(Frame::GoAway {
-            last_stream_id,
+            cutoffs,
             code,
             reason,
         })?;
+        self.mux_mut()?.start_drain();
         self.state = SessionState::Draining;
         Ok(())
     }

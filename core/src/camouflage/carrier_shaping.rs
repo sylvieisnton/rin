@@ -19,23 +19,11 @@ impl<'a> CarrierShape<'a> {
         subprotocol: Option<&str>,
         headers: &'a [(&'a str, &'a str)],
     ) -> Result<Self, ShapingError> {
-        let websocket = matches!(
-            profile,
-            ProfileId::HTTPS_WS
-                | ProfileId::H3_WEBSOCKET
-                | ProfileId::MQTT_WS
-                | ProfileId::RPC_JSON
-        );
-        let http = websocket
-            || matches!(
-                profile,
-                ProfileId::H2_STREAM | ProfileId::QUIC_WEBTRANSPORT | ProfileId::VIDEO_DASH
-            );
+        let websocket = profile == ProfileId::HTTPS_WS;
         if profile == ProfileId::NONE
             || !profile.is_standard()
-            || http != path.is_some()
+            || path.is_none()
             || websocket != subprotocol.is_some()
-            || (!http && !headers.is_empty())
             || !valid_server_name(server_name)
             || path.is_some_and(|path| {
                 !path.starts_with('/')

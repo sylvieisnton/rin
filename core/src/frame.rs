@@ -29,6 +29,28 @@ impl Direction {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamCutoffs {
+    pub bidirectional: u64,
+    pub unidirectional: u64,
+}
+
+impl StreamCutoffs {
+    const MAX_COUNT: u64 = (varint::MAX >> 2) + 1;
+
+    pub const fn accepts(self, direction: Direction, index: u64) -> bool {
+        index
+            < match direction {
+                Direction::Bidirectional => self.bidirectional,
+                Direction::Unidirectional => self.unidirectional,
+            }
+    }
+
+    pub(crate) const fn is_valid(self) -> bool {
+        self.bidirectional <= Self::MAX_COUNT && self.unidirectional <= Self::MAX_COUNT
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Urgency(u8);
 
@@ -61,7 +83,7 @@ pub enum Frame<'a> {
         ack: bool,
     },
     GoAway {
-        last_stream_id: u64,
+        cutoffs: StreamCutoffs,
         code: ErrorCode,
         reason: &'a [u8],
     },
@@ -211,14 +233,20 @@ impl<'a> Frame<'a> {
             }
             0x02 => {
                 let mut reader = Reader::new(body);
-                let last_stream_id = body_varint(&mut reader, ty)?;
+                let cutoffs = StreamCutoffs {
+                    bidirectional: body_varint(&mut reader, ty)?,
+                    unidirectional: body_varint(&mut reader, ty)?,
+                };
+                if !cutoffs.is_valid() {
+                    return Err(FrameError::InvalidBody { ty });
+                }
                 let code = ErrorCode::from_wire(body_varint(&mut reader, ty)?);
                 let reason = reader
                     .read_bytes()
                     .map_err(|_| FrameError::InvalidBody { ty })?;
                 expect_end(&reader, ty)?;
                 Ok(Self::GoAway {
-                    last_stream_id,
+                    cutoffs,
                     code,
                     reason,
                 })
@@ -341,12 +369,16 @@ impl<'a> Frame<'a> {
                 Ok(())
             }
             Self::GoAway {
-                last_stream_id,
+                cutoffs,
                 code,
                 reason,
             } => {
+                if !cutoffs.is_valid() {
+                    return Err(EncodeError::ValueTooLarge);
+                }
                 let mut body = Vec::new();
-                put_varint(&mut body, last_stream_id)?;
+                put_varint(&mut body, cutoffs.bidirectional)?;
+                put_varint(&mut body, cutoffs.unidirectional)?;
                 put_varint(&mut body, code.to_wire())?;
                 put_bytes(&mut body, reason)?;
                 put_frame(out, 0x02, 0, 0, &body)

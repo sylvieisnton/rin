@@ -8,7 +8,8 @@ All values are assigned by this document or by future registrations.
 | --- | --- |
 | 0x01-0x07 | Defined in section 6.3 |
 | 0x08-0x7f | Reserved, critical |
-| 0x80-0xff | Extension-defined |
+| 0x80, 0x82-0xff | Extension-defined |
+| 0x81 | Protected datagram only (section 16.10) |
 
 ## 16.2 Frame types
 
@@ -38,11 +39,11 @@ Defined in section 8.1. 0x00-0x09 and 0x0b-0x10 are assigned, 0x0a and 0x11-0x7f
 
 ## 16.6 IP configuration TLV types
 
-Defined in section 10.3. 0x00 and 0x02-0x0e are assigned, 0x01 and 0x0f-0x7f are reserved, and 0x80+ are extension-defined.
+Defined in section 10.3. 0x00 and 0x02-0x0f are assigned, 0x01 and 0x10-0x7f are reserved, and 0x80+ are extension-defined.
 
 ## 16.7 Feature bits
 
-Defined in section 8.2. 0x0001-0x0080 are assigned, and all other bits are reserved.
+Defined in section 8.2. 0x0001, 0x0002, 0x0004, 0x0008, 0x0010, and 0x0040 are assigned. All other bits are reserved.
 
 ## 16.8 Delivery modes
 
@@ -70,7 +71,7 @@ All other values are reserved.
 
 ## 16.11 Camouflage profiles
 
-Defined in section 5.3. 0 is `none`, 1-10 are standard profiles, 16-31 are reserved for future standard profiles, and 32-255 are private use.
+Defined in section 5.3. 0 is `none`, 1-3 are standard profiles, 4-31 are reserved, and 32-255 are private use.
 
 ## 16.12 Padding and timing modes
 

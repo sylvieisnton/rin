@@ -4,7 +4,7 @@ mod event;
 mod stream;
 
 use crate::error::ErrorCode;
-use crate::frame::{Direction, Frame, Urgency};
+use crate::frame::{Direction, Frame, StreamCutoffs, Urgency};
 
 pub use self::event::{MuxError, MuxEvent};
 pub use self::stream::{Priority, RecvState, Role, SendState, StreamId, StreamState};
@@ -53,7 +53,8 @@ pub struct Mux {
     next_peer_uni: u64,
     open_counts: [u64; 4],
     streams: BTreeMap<u64, StreamState>,
-    goaway: Option<u64>,
+    goaway: Option<StreamCutoffs>,
+    sent_goaway: Option<StreamCutoffs>,
     closed: bool,
 }
 
@@ -78,6 +79,7 @@ impl Mux {
             open_counts: [0; 4],
             streams: BTreeMap::new(),
             goaway: None,
+            sent_goaway: None,
             closed: false,
         }
     }
@@ -90,8 +92,21 @@ impl Mux {
         self.closed
     }
 
-    pub const fn goaway(&self) -> Option<u64> {
+    pub const fn goaway(&self) -> Option<StreamCutoffs> {
         self.goaway
+    }
+
+    #[cfg(feature = "crypto")]
+    pub(crate) fn peer_cutoffs(&self) -> StreamCutoffs {
+        self.sent_goaway.unwrap_or(StreamCutoffs {
+            bidirectional: self.next_peer_bidi,
+            unidirectional: self.next_peer_uni,
+        })
+    }
+
+    #[cfg(feature = "crypto")]
+    pub(crate) fn start_drain(&mut self) {
+        self.sent_goaway = Some(self.peer_cutoffs());
     }
 
     pub fn open_bidi(&mut self) -> Result<StreamId, MuxError> {
@@ -112,9 +127,7 @@ impl Mux {
         };
         let stream_id =
             StreamId::from_parts(self.role, direction, index).ok_or(MuxError::StreamIdExhausted)?;
-        if let Some(last) = self.goaway
-            && stream_id.value() > last
-        {
+        if self.goaway.is_some() || self.sent_goaway.is_some() {
             return Err(MuxError::Draining { stream_id });
         }
         let kind = stream_kind(self.role, stream_id);
@@ -299,22 +312,49 @@ impl Mux {
         if self.closed {
             return Err(MuxError::ConnectionClosed);
         }
+        if let Some(cutoffs) = self.sent_goaway {
+            let stream_id = match frame {
+                Frame::Data { stream_id, .. }
+                | Frame::ResetStream { stream_id, .. }
+                | Frame::StopSending { stream_id, .. }
+                | Frame::MaxStreamData { stream_id, .. }
+                | Frame::StreamPriority { stream_id, .. }
+                | Frame::StreamDataBlocked { stream_id, .. } => Some(StreamId::new(stream_id)),
+                _ => None,
+            };
+            if stream_id.is_some_and(|id| {
+                id.initiator() != self.role && !cutoffs.accepts(id.direction(), id.index())
+            }) {
+                return Ok(MuxEvent::Ignored);
+            }
+        }
         match frame {
             Frame::Padding { len } => Ok(MuxEvent::Padding { len }),
             Frame::Ping { nonce, ack } => Ok(MuxEvent::Ping { nonce, ack }),
             Frame::GoAway {
-                last_stream_id,
+                cutoffs,
                 code,
                 reason,
             } => {
-                if let Some(previous) = self.goaway
-                    && last_stream_id > previous
+                if cutoffs.bidirectional > self.next_local_bidi
+                    || cutoffs.unidirectional > self.next_local_uni
+                    || self.goaway.is_some_and(|previous| cutoffs != previous)
                 {
                     return Err(MuxError::Protocol);
                 }
-                self.goaway = Some(last_stream_id);
+                self.goaway = Some(cutoffs);
+                let role = self.role;
+                let open_counts = &mut self.open_counts;
+                self.streams.retain(|_, stream| {
+                    let id = stream.id;
+                    if id.initiator() == role && !cutoffs.accepts(id.direction(), id.index()) {
+                        open_counts[stream_kind(role, id)] -= 1;
+                        return false;
+                    }
+                    true
+                });
                 Ok(MuxEvent::GoAway {
-                    last_stream_id,
+                    cutoffs,
                     code,
                     reason,
                 })
@@ -520,6 +560,11 @@ impl Mux {
                 });
             }
             if !recv.reset {
+                if final_size > recv.max_data {
+                    return Err(MuxError::FlowControl {
+                        stream_id: Some(stream_id),
+                    });
+                }
                 let delta = final_size - recv.received;
                 let connection_end = self
                     .recv_data_used

@@ -172,11 +172,11 @@ Socket rule grammar:
 ```text
 rule      = protocol "/" target [ ":" port ]
 protocol  = "tcp" / "udp"
-target    = "*" / hostname / ipv4 / "[" ipv6 "]" / cidr
+target    = "*" / hostname / ipv4 [ "/" prefix ] / "[" ipv6 "]" [ "/" prefix ]
 port      = number / number "-" number
 ```
 
-Rules form a union. Token scope intersects server policy and never expands it. Hostnames are matched against the requested name after lowercasing and punycode conversion, not reverse DNS.
+IPv6 addresses MUST be bracketed even when there is no port. A CIDR prefix follows the address (and closing bracket, if any) and precedes the port, as in `tcp/[2001:db8::]/32:443`. Omitting a port matches every port. Rules form a union. Token scope intersects server policy and never expands it. Hostnames are matched against the requested name after lowercasing and punycode conversion, not reverse DNS.
 
 A token is valid until `exp`. The server allows at most 30 seconds of clock skew for `nbf` and `iat`, and a session MUST NOT outlive `exp`. `cnf` is REQUIRED for token authentication to prevent bearer replay. Servers SHOULD support `jti` revocation.
 
@@ -272,11 +272,11 @@ pad   = 0000000000000000 || be32(packet_number)   (12 bytes)
 nonce = flow_iv XOR pad
 ```
 
-`flow_key` and `flow_iv` are derived for `(generation, flow_id)` as in section 6.5. Each flow has its own packet-number space starting at 0. A receiver keeps a 64-entry sliding replay window per `(flow, generation)` and drops duplicates or packets older than the window.
+`flow_key` and `flow_iv` are derived for `(generation, flow_id)` as in section 6.5. Each flow has its own packet-number space starting at 0 in each generation. A receiver keeps a 2048-entry sliding replay window per `(flow, generation)` and drops duplicates or packets older than the window.
 
-After a `KEY_UPDATE`, datagrams from the previous generation are accepted for at most 30 seconds, and older generations are dropped. A sender MUST rekey before `packet_number` reaches 2^31. Unknown flow IDs are dropped silently.
+After a `KEY_UPDATE`, datagrams from the previous generation are accepted for at most 30 seconds, and older generations are dropped. A receiver MAY authenticate and deliver datagrams for exactly the next generation before the ordered `KEY_UPDATE` arrives. Doing so MUST NOT advance the current generation; when `KEY_UPDATE` arrives, the receiver retains the next generation's existing replay state. Datagrams failing authentication and those with unknown flow IDs are dropped silently. A sender MUST rekey before `packet_number` reaches 2^31.
 
-A datagram `flow_id` MUST NOT be reused within a session, even after the flow closes. Reusing an ID could repeat a nonce under the same key or misroute a delayed datagram. Implementations MAY bound the number of flow IDs issued during a session.
+A datagram `flow_id` MUST NOT be reused within a session, even after the flow closes. UDP and IP share this namespace. Reusing an ID could repeat a nonce under the same key or misroute a delayed datagram. Implementations MAY bound the number of flow IDs issued during a session.
 
 ## 6.8 FINISHED, retry, and failure handling
 
@@ -289,4 +289,4 @@ code:varint
 reason:bytes
 ```
 
-`reason` is untrusted diagnostic text and MUST NOT be shown as authenticated. Authentication failures are reported only via `AUTHENTICATION_FAILED` in a signed `SERVER_HELLO` or by closing the carrier. Any AEAD failure is fatal, and the receiver closes the carrier without sending a response.
+`reason` is untrusted diagnostic text and MUST NOT be shown as authenticated. Authentication failures are reported only via `AUTHENTICATION_FAILED` in a signed `SERVER_HELLO` or by closing the carrier. Failure to authenticate a protected record on the reliable carrier is fatal, and the receiver closes the carrier without sending a response.

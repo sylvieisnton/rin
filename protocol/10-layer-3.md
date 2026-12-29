@@ -31,7 +31,7 @@ Datagram delivery requires the negotiated `IP` and `IP_DATAGRAM` feature bits, a
 
 ## 10.3 Configuration TLVs
 
-The OK response's `config` is a TLV sequence:
+The OK response's `config` is a TLV sequence of at most 65536 bytes:
 
 | Type | Name | Value |
 | --- | --- | --- |
@@ -49,6 +49,7 @@ The OK response's `config` is a TLV sequence:
 | 0x0c | BROADCAST | `family:u8 \| addr` |
 | 0x0d | LINK_LOCAL | `family:u8 \| addr` |
 | 0x0e | PREFIX | `family:u8 \| prefix_len:u8 \| flags:u8 \| prefix` |
+| 0x0f | CLEAR | nonempty varint type list (`CONFIG_UPDATE` only) |
 
 `REQUIRE`, `MTU`, `DELIVERY`, `MAX_DATAGRAM_SIZE`, `LEASE_EXPIRY`, and `SERVER_NAME` are singletons. The remaining types are repeatable. A type named in `REQUIRE` MUST be understood and present in the same sequence. `DELIVERY`, when present, is the selected mode (1 or 2), not `AUTO`. A configuration sequence carries at most 256 `GROUP` values, 256 `ROUTE` values, and 8 `ADDRESS` values per address family (section 2.4).
 
@@ -107,7 +108,11 @@ Control types:
 | 0x05 | DIAGNOSTIC | `code:varint \| detail:bytes` |
 | 0x06 | GROUP_STATUS | `family:u8 \| group \| status:u8 \| code:varint` |
 
-The 1024-byte control limit includes the `0x00` marker, the type byte, and the body, but not the capsule length varint. Status values are 0 joined, 1 left, 2 denied, and 3 error. `CONFIG_UPDATE` MAY carry a partial configuration, but MUST NOT change the selected delivery mode. It replaces by TLV type: every type present in the update replaces all earlier values of that type, and types absent from it keep their values. The resulting configuration MUST satisfy the requirements on the original one, including section 10.3. In datagram mode, the reliable stream stays open only for control messages and lifetime management; an IP packet capsule is a stream error.
+Control payloads are limited to 1024 bytes, except `CONFIG_UPDATE`, whose TLV sequence is limited to 65536 bytes and whose payload is limited to 65542 bytes. These payload limits include the `0x00` marker, the type byte, and the body, but not the capsule length varint. Status values are 0 joined, 1 left, 2 denied, and 3 error.
+
+`CONFIG_UPDATE` MAY carry a partial configuration, but MUST NOT change the selected delivery mode. Every type present in the update replaces all earlier values of that type. A single optional `CLEAR` TLV removes all values of each listed type; removing an absent type has no effect. The list MUST NOT repeat a type, name a type also present in the update, or name `MTU`, `DELIVERY`, `ADDRESS`, or `CLEAR`. Types neither replaced nor cleared keep their values. `CLEAR` is not retained in the resulting configuration. Before applying the update, the receiver MUST validate that the resulting configuration satisfies section 10.3 and still contains `MTU`, `DELIVERY`, and at least one `ADDRESS`.
+
+In datagram mode, the reliable stream stays open only for control messages and lifetime management; an IP packet capsule is a stream error.
 
 Any other first byte with high nibble 4 or 6 is an IP packet. Other values are malformed. Malformed packets are dropped and MAY trigger a rate-limited `DIAGNOSTIC`, and repeated violations MAY reset the flow with `IP_MALFORMED_PACKET`. A malformed control message is a stream error.
 
@@ -170,7 +175,7 @@ IPv4 limited broadcast and directed broadcast are delivered only when a `BROADCA
 
 The interface MTU is 1280 to 65535. IPv6 requires at least 1280 even when the datagram carrier is smaller, with RIN fragmentation handling the difference. Packets larger than the MTU are dropped (uplink with an `IP_MTU_EXCEEDED` diagnostic, downlink silently) and never truncated.
 
-The client stack handles IPv4/IPv6 fragmentation, PMTU discovery, and TCP MSS adjustment as usual, while the relay's gateway generates normal ICMP errors. Because the RIN fragment layer sits below IP and reassembles before injection, it does not change IP-level fragmentation semantics.
+The configured interface MTU limits inner IP packets. The outer carrier's path MTU determines how much payload fits in a Rin datagram; RIN fragmentation and reassembly handle that limit without fragmenting the inner IP packet. Inner IP path MTU discovery still relies on ordinary ICMP errors from the IP path, not Rin `DIAGNOSTIC` messages.
 
 ## 10.9 Isolation and tenancy
 

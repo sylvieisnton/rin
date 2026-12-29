@@ -5,14 +5,17 @@ mod lease;
 mod packet;
 mod validate;
 
-pub use config::{ConfigError, IpConfig, IpConfigEntry, IpPrefix};
+pub use config::{
+    ConfigError, IpConfig, IpConfigEntry, IpConfigUpdate, IpPrefix, MAX_IP_CONFIG_SIZE,
+};
 #[cfg(feature = "crypto")]
 pub(crate) use fragment::MAX_IP_DATAGRAM_PAYLOAD;
 pub use fragment::{FragmentError, IpFragment, IpFragmenter, IpReassembler};
 pub use group::{GroupMemberships, IpGroup, MAX_GROUPS};
 pub use lease::{DiagnosticLimiter, LeaseError, LeaseExpiry, LeasePolicy};
 pub use packet::{
-    Capsule, CapsuleError, CapsuleReader, Control, ControlError, GroupStatus, MAX_CONTROL_SIZE,
+    Capsule, CapsuleError, CapsuleReader, Control, ControlError, GroupStatus,
+    MAX_CONFIG_UPDATE_SIZE, MAX_CONTROL_SIZE,
 };
 pub use validate::{IpPacket, IpPacketError};
 

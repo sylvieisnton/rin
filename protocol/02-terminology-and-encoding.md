@@ -53,7 +53,7 @@ Unknown TLV types are ignored unless a `REQUIRE` TLV lists them as REQUIRED. A `
 | Multicast groups per IP flow | 256 |
 | Routes | 256 |
 | Addresses per family per lease | 8 |
-| RIN reassembly per flow | 64 packets or 1 MiB, priority first |
+| RIN reassembly per flow | 64 packets or 1 MiB |
 | Concurrent streams | Negotiated, default 100 |
 
 Smaller limits still apply. A record MUST fit in one carrier message on message carriers.

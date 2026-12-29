@@ -10,7 +10,7 @@ Rin is designed to be:
 - Stable
     - The wire format has one encoder, strict parsing, bound resources, explicit states, and complete error classification.
 - Fast
-    - The common path is a small binary header, without json or per-package-acknowledgement and no mandatory round trip. Multiple frames share one tag. The protocol must not prevent 20 Gbit/s in each direction at once on hosts and paths that can carry it (section 12.2).
+    - The common path is a small binary header, without json or per-package-acknowledgement and one round trip. Multiple frames share one tag. The protocol must not prevent 20 Gbit/s in each direction at once on hosts and paths that can carry it (section 12.2).
 - Hidden where required
     - A deployment can select a camouflage profile so that handshake and record sizes, timing, and carriers look like regular traffic such as HTTPS. This does not change session security.
 - Complete with regards to Layer 3
@@ -21,8 +21,8 @@ Rin is designed to be:
 # 1.2 Non-goals
 - Anonymity from the server
     - The relay server hosting Rin sees the IP packets it forwards.
-- E2E condidentiality through the relay
-    - RSEC protects the client-to-relay hop, however applications that need e2e encryption MUST use TLS, IPsec, or another e2e mechanism.
+- E2E confidentiality through the relay
+    - RIN-SEC protects the client-to-relay hop, however applications that need e2e encryption MUST use TLS, IPsec, or another e2e mechanism.
 - Layer 2 emulation
     - There is no Ethernet, ARP, or neighbor-discovery proxying.
 - HTTP proxying semantics

@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use rin_core::service::{DeliveryMode, ServiceId};
 use rin_core::{
-    CarrierError, ErrorCode, IpDelivery, IpFlow, MuxError, ReceivedRecord, SecureError, Session,
-    SessionError, SessionEvent, StreamId, Transmit, varint,
+    CarrierError, ErrorCode, IpDelivery, IpFlow, MuxError, ReceivedRecord, Role, SecureError,
+    Session, SessionError, SessionEvent, StreamCutoffs, StreamId, Transmit, varint,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
@@ -412,7 +412,6 @@ impl Driver {
     }
 
     fn receive(&mut self, record: Vec<u8>) -> Result<(), SessionError> {
-        self.last_receive = Instant::now();
         let job = self.session.prepare_receive(record)?;
         self.decrypting
             .push_back(tokio::spawn(async move { job.open() }));
@@ -420,7 +419,9 @@ impl Driver {
     }
 
     fn apply(&mut self, record: ReceivedRecord) -> Result<Option<Ending>, SessionError> {
-        for event in self.session.receive_opened(record)? {
+        let events = self.session.receive_opened(record)?;
+        self.last_receive = Instant::now();
+        for event in events {
             if let Some(ending) = self.event(event)? {
                 return Ok(Some(ending));
             }
@@ -477,7 +478,7 @@ impl Driver {
                 }
             }
             SessionEvent::Ping { nonce, ack: false } => self.pong = Some(nonce),
-            SessionEvent::GoAway { last_stream_id, .. } => self.drain(last_stream_id)?,
+            SessionEvent::GoAway { cutoffs, .. } => self.drain(cutoffs),
             SessionEvent::ConnectionClose { code, .. } => {
                 return Ok(Some(Ending {
                     close_code: None,
@@ -806,7 +807,7 @@ impl Driver {
         Ok(())
     }
 
-    fn drain(&mut self, last_stream_id: u64) -> Result<(), SessionError> {
+    fn drain(&mut self, cutoffs: StreamCutoffs) {
         self.drain_notice.send_replace(true);
         self.drain_deadline
             .get_or_insert_with(|| Instant::now() + DRAIN_TIMEOUT);
@@ -817,7 +818,9 @@ impl Driver {
             .streams
             .keys()
             .copied()
-            .filter(|stream_id| stream_id.value() > last_stream_id)
+            .filter(|id| {
+                id.initiator() == Role::Client && !cutoffs.accepts(id.direction(), id.index())
+            })
             .collect();
         for stream_id in refused {
             let Some(stream) = self.streams.remove(&stream_id) else {
@@ -829,12 +832,8 @@ impl Driver {
             stream.window.fail(Failure::Draining);
             if stream.prefix.is_some() {
                 self.unsent = None;
-            } else if !stream.send_reset {
-                self.session
-                    .reset_stream(stream_id, ErrorCode::SHUTTING_DOWN)?;
             }
         }
-        Ok(())
     }
 
     fn return_connection_credit(&mut self, length: u64) -> Result<(), SessionError> {

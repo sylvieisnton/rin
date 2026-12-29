@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 use crate::codec::{ReadError, Reader, pairs};
@@ -24,7 +25,9 @@ const DNS_SERVER: u64 = 0x0b;
 const BROADCAST: u64 = 0x0c;
 const LINK_LOCAL: u64 = 0x0d;
 const PREFIX: u64 = 0x0e;
+const CLEAR: u64 = 0x0f;
 
+pub const MAX_IP_CONFIG_SIZE: usize = 65_536;
 const MAX_ADDRESSES_PER_FAMILY: usize = 8;
 const MAX_ROUTES: usize = 256;
 const ROUTE_GATEWAY_PRESENT: u8 = 0x01;
@@ -270,6 +273,13 @@ pub struct IpConfig<'a> {
 
 impl<'a> IpConfig<'a> {
     pub fn parse(input: &'a [u8]) -> Result<Self, ConfigError> {
+        Self::parse_sequence(input, false)
+    }
+
+    fn parse_sequence(input: &'a [u8], update: bool) -> Result<Self, ConfigError> {
+        if input.len() > MAX_IP_CONFIG_SIZE {
+            return Err(ConfigError::TooLarge);
+        }
         let mut config = Self {
             bytes: input,
             mtu: None,
@@ -283,6 +293,12 @@ impl<'a> IpConfig<'a> {
         let mut addresses = [0; 2];
         for pair in pairs(input) {
             let (ty, value) = pair?.into_parts();
+            if ty == CLEAR {
+                if !update {
+                    return Err(ConfigError::InvalidClear);
+                }
+                continue;
+            }
             if ty == GROUP {
                 count_entry(ty, &mut groups, MAX_GROUPS)?;
                 IpGroup::validate(value).map_err(ConfigError::Group)?;
@@ -381,6 +397,109 @@ impl<'a> IpConfig<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpConfigUpdate<'a>(IpConfig<'a>);
+
+impl<'a> IpConfigUpdate<'a> {
+    pub fn parse(input: &'a [u8]) -> Result<Self, ConfigError> {
+        let config = IpConfig::parse_sequence(input, true)?;
+        Self::changed_types(input)?;
+        Ok(Self(config))
+    }
+
+    pub fn encode(
+        entries: &[IpConfigEntry<'_>],
+        clear: &[u64],
+        out: &mut Vec<u8>,
+    ) -> Result<(), ConfigError> {
+        let mut encoded = Vec::new();
+        IpConfig::encode(entries, &mut encoded)?;
+        if !clear.is_empty() {
+            let mut value = Vec::new();
+            for &ty in clear {
+                varint::encode_into(ty, &mut value)?;
+            }
+            append_pair(&mut encoded, CLEAR, &value)?;
+        }
+        IpConfigUpdate::parse(&encoded)?;
+        out.extend_from_slice(&encoded);
+        Ok(())
+    }
+
+    pub const fn as_bytes(self) -> &'a [u8] {
+        self.0.as_bytes()
+    }
+
+    pub const fn delivery(self) -> Option<IpDelivery> {
+        self.0.delivery()
+    }
+
+    pub fn apply(self, current: IpConfig<'_>) -> Result<Vec<u8>, ConfigError> {
+        let (_, delivery) = current.flow_parameters()?;
+        if let Some(updated) = self.delivery()
+            && updated != delivery
+        {
+            return Err(ConfigError::InvalidDelivery(updated.to_u8()));
+        }
+        let changed = Self::changed_types(self.as_bytes())?;
+        let mut merged = Vec::new();
+        for pair in pairs(current.as_bytes()) {
+            let (ty, value) = pair?.into_parts();
+            if !changed.contains(&ty) {
+                append_pair(&mut merged, ty, value)?;
+            }
+        }
+        for pair in pairs(self.as_bytes()) {
+            let (ty, value) = pair?.into_parts();
+            if ty != CLEAR {
+                append_pair(&mut merged, ty, value)?;
+            }
+        }
+        IpConfig::parse(&merged)?.flow_parameters()?;
+        Ok(merged)
+    }
+
+    fn changed_types(input: &[u8]) -> Result<BTreeSet<u64>, ConfigError> {
+        let mut replaced = BTreeSet::new();
+        let mut cleared = BTreeSet::new();
+        for pair in pairs(input) {
+            let (ty, value) = pair?.into_parts();
+            if ty != CLEAR {
+                replaced.insert(ty);
+                continue;
+            }
+            if value.is_empty() || !cleared.is_empty() {
+                return Err(ConfigError::InvalidClear);
+            }
+            let mut reader = Reader::new(value);
+            while !reader.is_empty() {
+                let target = reader.read_varint()?;
+                if matches!(target, MTU | DELIVERY | ADDRESS | CLEAR) || !cleared.insert(target) {
+                    return Err(ConfigError::InvalidClear);
+                }
+            }
+        }
+        if !replaced.is_disjoint(&cleared) {
+            return Err(ConfigError::InvalidClear);
+        }
+        replaced.append(&mut cleared);
+        Ok(replaced)
+    }
+}
+
+fn append_pair(out: &mut Vec<u8>, ty: u64, value: &[u8]) -> Result<(), ConfigError> {
+    let length = value.len() as u64;
+    if out.len() + varint::encoded_len(ty) + varint::encoded_len(length) + value.len()
+        > MAX_IP_CONFIG_SIZE
+    {
+        return Err(ConfigError::TooLarge);
+    }
+    varint::encode_into(ty, out)?;
+    varint::encode_into(length, out)?;
+    out.extend_from_slice(value);
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigError {
     Read(ReadError),
     Encode(EncodeError),
@@ -396,6 +515,8 @@ pub enum ConfigError {
     InvalidPrefixLength { family: IpFamily, prefix_len: u8 },
     InvalidString,
     GatewayFamilyMismatch,
+    InvalidClear,
+    TooLarge,
 }
 
 impl ConfigError {
