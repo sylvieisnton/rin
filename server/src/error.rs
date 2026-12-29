@@ -97,7 +97,7 @@ impl fmt::Display for ServerError {
             Self::InvalidClientKey => {
                 formatter.write_str("client_key must be a base64url encoded 32 byte key")
             }
-            Self::InvalidRule { error } => write!(formatter, "invalid allow rule: {error:?}"),
+            Self::InvalidRule { error } => write!(formatter, "invalid socket rule: {error:?}"),
             Self::InvalidLease => formatter.write_str("lease names must be exact and non-empty"),
             Self::Token(error) => write!(formatter, "token error: {error:?}"),
             Self::InvalidCertificate { path } => {

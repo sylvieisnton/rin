@@ -7,7 +7,10 @@ use std::io::Read;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use rin_core::{CarrierShape, DiscoveryProfile, PaddingMode, ProfileId, ShapingConfig, TimingMode};
+use rin_core::{
+    CarrierShape, DiscoveryProfile, PaddingMode, ProfileId, ShapingConfig, SocketRules, Target,
+    TimingMode,
+};
 use serde::Deserialize;
 
 use crate::discovery::DISCOVERY_PATH;
@@ -34,6 +37,7 @@ pub struct Config {
     pub allowed_origins: Vec<String>,
     pub allow_anonymous: bool,
     pub revoked_tokens: Vec<String>,
+    pub allowed_destinations: SocketRules,
     pub shaping: ShapingConfig,
 }
 
@@ -66,6 +70,8 @@ struct RawConfig {
     allow_anonymous: bool,
     #[serde(default)]
     revoked_tokens: Vec<String>,
+    #[serde(default)]
+    allowed_destinations: Vec<String>,
     shaping: Option<RawShaping>,
 }
 
@@ -178,6 +184,7 @@ impl Config {
             allowed_origins: raw.allowed_origins,
             allow_anonymous: raw.allow_anonymous,
             revoked_tokens: raw.revoked_tokens,
+            allowed_destinations: parse_destinations(&raw.allowed_destinations)?,
             shaping,
         })
     }
@@ -214,6 +221,20 @@ impl RawShaping {
             .map_err(|_| ServerError::InvalidField { field: "shaping" })?;
         Ok(shaping)
     }
+}
+
+fn parse_destinations(rules: &[String]) -> Result<SocketRules, ServerError> {
+    let rules = SocketRules::parse(rules).map_err(|error| ServerError::InvalidRule { error })?;
+    let named = rules
+        .rules()
+        .iter()
+        .any(|rule| matches!(rule.target, Target::Hostname(_) | Target::Any));
+    if named {
+        return Err(ServerError::InvalidField {
+            field: "allowed_destinations",
+        });
+    }
+    Ok(rules)
 }
 
 fn check_profiles(

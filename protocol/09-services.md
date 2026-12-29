@@ -32,6 +32,22 @@ A request body MUST finish within the first 16384 bytes unless the service says 
 
 The server advertises available services in the handshake. Requesting an unadvertised service returns `UNSUPPORTED`.
 
+### 9.1.1 Destination policy
+
+This applies to TCP and UDP. A destination port of 0 is `INVALID_REQUEST`.
+
+A client grant (section 6.4) is matched against the target as requested: a hostname rule matches a requested name, an address or CIDR rule matches a requested address, and `*` matches either. A target outside the grant is `AUTHORIZATION_DENIED` and is refused before DNS or dialing.
+
+The server then applies its own policy to each numeric address. By default it refuses:
+
+- IPv4 in `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.88.99.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `224.0.0.0/4`, or `240.0.0.0/4`.
+- IPv6 outside `2000::/3`, or in `2001::/23`, `2001:db8::/32`, `2002::/16`, or `3fff::/20`. An address in `64:ff9b::/96` is judged by its embedded IPv4 address instead.
+- Any address assigned to the server itself.
+
+An IPv4-mapped IPv6 address is treated as its IPv4 address. An operator MAY open exceptions with address or CIDR rules; hostname and `*` rules MUST NOT open a refused address. A client grant never opens one.
+
+A resolved name MAY yield both permitted and refused addresses. The server discards the refused ones and dials a permitted one. When none is permitted, the request fails with `POLICY_BLOCKED`. A failed lookup is `RESOLUTION_FAILED`.
+
 ## 9.2 TCP
 
 Request:
@@ -48,7 +64,7 @@ host_type:u8     0 = DNS name, 1 = IPv4, 2 = IPv6
 host:bytes       name bytes, or 4/16 address bytes
 ```
 
-A DNS name is lowercase ASCII or punycode, at most 255 bytes, with no trailing dot and no empty labels. The server resolves it with its own resolver, checks every returned address against policy, and dials one vetted numeric address. It MUST NOT re-resolve after validation and MUST NOT use client-supplied DNS servers.
+A DNS name is lowercase ASCII or punycode, at most 255 bytes, with no trailing dot and no empty labels. The server resolves it with its own resolver, checks every returned address against policy (section 9.1.1), and dials one vetted numeric address. It MUST NOT re-resolve after validation and MUST NOT use client-supplied DNS servers.
 
 After the request, the client MAY append early TCP data without waiting for the response. The server buffers at most 16384 bytes of early data and forwards none of it until policy and admission pass. Early data is pipelined over a fresh secure channel, not replayable 0-RTT data.
 
@@ -69,6 +85,8 @@ OK response:
 ```text
 flow_id:varint
 ```
+
+The destination is resolved and checked as for TCP. The client MAY append early capsules without waiting for the response. The server buffers at most 16384 bytes of early data and forwards none of it until policy and admission pass.
 
 On the reliable stream, each UDP payload is:
 

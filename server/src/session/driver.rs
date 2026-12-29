@@ -81,6 +81,7 @@ impl Driver {
         session: Session,
         sender: CarrierSender,
         receiver: CarrierReceiver,
+        streams: Streams,
         cover_interval_ms: u32,
         shutdown: watch::Receiver<bool>,
     ) -> Self {
@@ -89,7 +90,7 @@ impl Driver {
             sender,
             receiver,
             shutdown,
-            streams: Streams::default(),
+            streams,
             outbound: None,
             pong: None,
             cover_interval_ms,
@@ -142,6 +143,11 @@ impl Driver {
                     }
                     Err(error) => Some(Ending::abort(error)),
                 },
+                (stream_id, event) = self.streams.event() => self
+                    .streams
+                    .handle(&mut self.session, stream_id, event)
+                    .err()
+                    .map(Ending::failed),
                 () = sleep(delay.unwrap_or_default()),
                     if self.outbound.is_none() && delay.is_some_and(|delay| !delay.is_zero()) => None,
                 () = sleep_until(idle_deadline) => Some(Ending::close(
@@ -165,8 +171,10 @@ impl Driver {
             sender,
             mut receiver,
             outbound,
+            streams,
             ..
         } = self;
+        drop(streams);
         let mut result = ending.result;
         if let Some(code) = ending.close_code
             && session.is_established()
@@ -196,7 +204,10 @@ impl Driver {
         {
             self.session.pong(nonce)?;
         }
-        self.streams.pump(&mut self.session)?;
+        self.streams.pump(&self.session);
+        if self.outbound.is_none() && self.session.next_send_delay().is_none() {
+            self.streams.send_chunk(&mut self.session)?;
+        }
         if self.outbound.is_none()
             && self
                 .session
@@ -209,7 +220,23 @@ impl Driver {
     }
 
     fn receive(&mut self, record: &[u8]) -> Result<Option<Ending>, SessionError> {
-        for event in self.session.receive(record)? {
+        let events = self.session.receive(record)?;
+        let closed = events.iter().find_map(|event| match event {
+            SessionEvent::ConnectionClose { code, .. } => Some(*code),
+            _ => None,
+        });
+        if let Some(code) = closed {
+            return Ok(Some(Ending {
+                close_code: None,
+                framing_error: None,
+                result: if code == ErrorCode::NONE {
+                    Ok(())
+                } else {
+                    Err(ServerError::ClosedByPeer { code })
+                },
+            }));
+        }
+        for event in events {
             match event {
                 SessionEvent::StreamData {
                     stream_id,
@@ -218,9 +245,9 @@ impl Driver {
                     ..
                 } => self
                     .streams
-                    .data(&mut self.session, stream_id, payload.len(), fin)?,
+                    .data(&mut self.session, stream_id, payload, fin)?,
                 SessionEvent::StreamReset { stream_id, .. } => {
-                    self.streams.reset(&self.session, stream_id)?;
+                    self.streams.reset(&mut self.session, stream_id)?;
                 }
                 SessionEvent::StopSending { stream_id, code } => {
                     self.streams.stop(&mut self.session, stream_id, code)?;
@@ -231,17 +258,6 @@ impl Driver {
                         deadline: Instant::now() + DRAIN_TIMEOUT,
                         close_code: ErrorCode::NONE,
                     });
-                }
-                SessionEvent::ConnectionClose { code, .. } => {
-                    return Ok(Some(Ending {
-                        close_code: None,
-                        framing_error: None,
-                        result: if code == ErrorCode::NONE {
-                            Ok(())
-                        } else {
-                            Err(ServerError::ClosedByPeer { code })
-                        },
-                    }));
                 }
                 _ => {}
             }

@@ -12,8 +12,8 @@ use btls::rand::rand_bytes;
 use rin_core::crypto::ed25519_public;
 use rin_core::params::{DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_MAX_RECORD_SIZE, Param, SessionParams};
 use rin_core::{
-    AuthMethod, AuthMethodParam, ErrorCode, MuxLimits, ProfilePolicy, RecordLimits, RetrySettings,
-    ServerConfig, Session, SessionEvent,
+    AuthMethod, AuthMethodParam, ErrorCode, MuxLimits, ProfileId, ProfilePolicy, RecordLimits,
+    RetrySettings, ServerConfig, Session, SessionEvent,
 };
 use tokio::sync::watch;
 use tokio::time::timeout;
@@ -24,8 +24,11 @@ use crate::config::Config;
 use crate::credentials::Credentials;
 use crate::discovery::unix_time;
 use crate::error::ServerError;
+use crate::policy::Access;
+use crate::services::{Context, Network, Offer};
 
 use driver::Driver;
+use stream::Streams;
 
 const SESSION_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const PROTOCOL_VERSION: u16 = 0x0100;
@@ -43,6 +46,7 @@ pub(crate) struct Acceptor {
     allow_anonymous: bool,
     cover_interval_ms: u32,
     admission: Arc<Admission>,
+    network: Arc<Network>,
 }
 
 impl Acceptor {
@@ -59,6 +63,7 @@ impl Acceptor {
             allow_anonymous: config.allow_anonymous,
             cover_interval_ms: config.shaping.cover_interval_ms,
             admission,
+            network: Arc::new(Network::new(config.allowed_destinations.clone())),
         }
     }
 
@@ -75,19 +80,30 @@ impl Acceptor {
             None => (BULK_RECORD_SIZE, 0),
         };
         let guard = self.admission.begin_handshake(address);
+        let profile_id = profile
+            .as_ref()
+            .map_or(ProfileId::NONE, ProfilePolicy::profile);
         let handshake = async {
             receiver.set_limits(RecordLimits::new(max_record_size)?);
             let mut session = self.session(max_record_size, guard.retry(), profile)?;
-            self.handshake(&mut session, &sender, &mut receiver).await?;
-            Ok::<_, ServerError>(session)
+            let context = self
+                .handshake(
+                    &mut session,
+                    &sender,
+                    &mut receiver,
+                    max_record_size,
+                    profile_id,
+                )
+                .await?;
+            Ok::<_, ServerError>((session, context))
         };
         let result = timeout(SESSION_HANDSHAKE_TIMEOUT, handshake)
             .await
             .unwrap_or(Err(ServerError::HandshakeTimeout));
         drop(guard);
 
-        let session = match result {
-            Ok(session) => session,
+        let (session, context) = match result {
+            Ok(established) => established,
             Err(error) => {
                 let framing_error = match error {
                     ServerError::Carrier(framing_error) => Some(framing_error),
@@ -98,7 +114,15 @@ impl Acceptor {
                 return;
             }
         };
-        let driver = Driver::new(session, sender, receiver, cover_interval_ms, shutdown);
+        let streams = Streams::new(context);
+        let driver = Driver::new(
+            session,
+            sender,
+            receiver,
+            streams,
+            cover_interval_ms,
+            shutdown,
+        );
         if let Err(error) = driver.run().await {
             eprintln!("rin-server: session ended: {error}");
         }
@@ -120,10 +144,10 @@ impl Acceptor {
             retry,
             server_nonce: random()?,
             server_eph_private: random()?,
-            params: self.params(max_record_size, now)?,
+            params: self.params(max_record_size, now, &Offer::default(), ProfileId::NONE)?,
             version: PROTOCOL_VERSION,
             cipher_suite: CIPHER_SUITE,
-            mux_limits: MuxLimits::new(MAX_STREAMS_BIDI, 0, RECEIVE_WINDOW, STREAM_RECEIVE_WINDOW),
+            mux_limits: mux_limits(),
             idle_timeout_ms: DEFAULT_IDLE_TIMEOUT_MS,
             now,
         };
@@ -133,7 +157,13 @@ impl Acceptor {
         })
     }
 
-    fn params(&self, max_record_size: u32, now: u64) -> Result<Vec<u8>, ServerError> {
+    fn params(
+        &self,
+        max_record_size: u32,
+        now: u64,
+        offer: &Offer,
+        profile: ProfileId,
+    ) -> Result<Vec<u8>, ServerError> {
         let mut params = SessionParams::new();
         params.push(Param::MaxRecordSize(max_record_size));
         params.push(Param::InitialMaxData(RECEIVE_WINDOW));
@@ -141,7 +171,7 @@ impl Acceptor {
         params.push(Param::InitMaxStr2(MAX_STREAMS_BIDI));
         params.push(Param::InitMaxStr1(0));
         params.push(Param::IdleTimeoutMs(DEFAULT_IDLE_TIMEOUT_MS));
-        params.push(Param::FeatureBits(0));
+        params.push(Param::FeatureBits(offer.features));
         params.push(Param::AuthMethod(AuthMethodParam {
             method: AuthMethod::Token.to_u8(),
             required: !self.allow_anonymous,
@@ -153,6 +183,10 @@ impl Acceptor {
             }));
         }
         params.push(Param::ServerTime(now));
+        offer.push_services(&mut params);
+        if profile != ProfileId::NONE {
+            params.push(Param::ProfileSelected(profile.get()));
+        }
         let mut encoded = Vec::new();
         params
             .encode(&mut encoded)
@@ -165,8 +199,11 @@ impl Acceptor {
         session: &mut Session,
         sender: &CarrierSender,
         receiver: &mut CarrierReceiver,
-    ) -> Result<(), ServerError> {
+        max_record_size: u32,
+        profile: ProfileId,
+    ) -> Result<Context, ServerError> {
         let mut retried = false;
+        let mut context = None;
         while !session.is_established() {
             if session.is_closed() {
                 return Err(ServerError::HandshakeRejected);
@@ -182,7 +219,9 @@ impl Acceptor {
                         session.send_retry(random()?)?;
                     }
                     SessionEvent::RetryRequired => return Err(ServerError::HandshakeRejected),
-                    SessionEvent::ClientAuthenticated => self.accept(session)?,
+                    SessionEvent::ClientAuthenticated => {
+                        context = self.accept(session, max_record_size, profile)?;
+                    }
                     _ => {}
                 }
             }
@@ -190,20 +229,43 @@ impl Acceptor {
                 sender.send(record).await?;
             }
         }
-        Ok(())
+        context.ok_or(ServerError::HandshakeRejected)
     }
 
-    fn accept(&self, session: &mut Session) -> Result<(), ServerError> {
+    fn accept(
+        &self,
+        session: &mut Session,
+        max_record_size: u32,
+        profile: ProfileId,
+    ) -> Result<Option<Context>, ServerError> {
         let revoked = session
             .verified_client()
             .is_some_and(|client| self.admission.is_revoked(client));
         if revoked {
             session.reject_client(ErrorCode::AUTHENTICATION_FAILED)?;
-        } else {
-            session.accept_client()?;
+            return Ok(None);
         }
-        Ok(())
+        let Ok(access) = Access::new(session.verified_client()) else {
+            session.reject_client(ErrorCode::AUTHORIZATION_DENIED)?;
+            return Ok(None);
+        };
+        let peer_features = session
+            .peer_params()
+            .map_or(0, |params| params.feature_bits());
+        let offer = Offer::new(&access, peer_features);
+        let params = self.params(max_record_size, unix_time()?, &offer, profile)?;
+        session.accept_client_with(&params, mux_limits())?;
+        Ok(Some(Context {
+            network: Arc::clone(&self.network),
+            access,
+            offer,
+            capabilities: params,
+        }))
     }
+}
+
+const fn mux_limits() -> MuxLimits {
+    MuxLimits::new(MAX_STREAMS_BIDI, 0, RECEIVE_WINDOW, STREAM_RECEIVE_WINDOW)
 }
 
 fn random() -> Result<[u8; 32], ServerError> {
