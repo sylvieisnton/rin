@@ -30,7 +30,6 @@ including:
 - Official protocol specifications and registries.
 - Official documentation.
 - Official branding and project representation.
-- Hosting permissions and authorizations.
 - Licensing decisions within the scope of the rights held or administered by the
   Project Owner.
 
@@ -112,10 +111,10 @@ administrative permissions necessary to exercise official project governance.
 
 ## Licensing authority
 
-The Project Owner may establish licensing policies, issue hosting
-authorizations, approve exceptions, and offer separate licensing arrangements
-within the scope of the intellectual property rights lawfully owned or
-administered by the Project Owner.
+The Project Owner may establish licensing policies and offer separate licensing
+arrangements within the scope of the intellectual property rights lawfully owned
+or administered by the Project Owner. Such decisions do not alter rights
+already granted under an applicable license.
 
 Licensing authority over another copyright holder's materials must be
 established through an appropriate legally effective arrangement.
@@ -141,5 +140,4 @@ platform requirements, third-party rights, or previously validly granted
 licenses.
 
 See COPYRIGHT.md for copyright ownership, CONTRIBUTING.md for contribution
-requirements, NOTICE.md for attribution, and LICENSE-ADDITIONAL.md for
-additional licensing permissions.
+requirements, NOTICE.md for attribution, and README.md for current licenses.

@@ -1,6 +1,5 @@
 // Copyright (c) 2026 Rin contributors
-// SPDX-License-Identifier: AGPL-3.0-only
-// Additional terms under Section 7: see COPYRIGHT.md.
+// SPDX-License-Identifier: Apache-2.0
 
 use std::fmt;
 use std::io;

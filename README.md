@@ -25,3 +25,17 @@ These comparisons describe the protocol design, not the maturity of the
 implementation. Rin protects the client-to-relay hop: the relay can see the
 IP packets it forwards, and camouflage does not guarantee that traffic cannot
 be identified. See the [design goals and non-goals](protocol/01-design.md).
+
+## Licensing
+
+| Material | License |
+| --- | --- |
+| `rin-core`, `rin-client`, and other first-party repository materials not listed below | [Apache-2.0](LICENSE) |
+| Relay implementation under `server/` | [AGPL-3.0-only](server/LICENSE) |
+| Protocol specification under `protocol/` | [CC-BY-4.0](protocol/LICENSE) |
+
+The relay license applies to the relay implementation as it is added. Third-party materials and files with separate license notices retain their own terms. See [THIRD-PARTY.md](THIRD-PARTY.md).
+
+For copyright and attribution, see [COPYRIGHT.md](COPYRIGHT.md) and
+[NOTICE.md](NOTICE.md). For operating a relay or using the Rin name, see
+[HOSTING.md](HOSTING.md) and [TRADEMARKS.md](TRADEMARKS.md).

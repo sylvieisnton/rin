@@ -1,6 +1,5 @@
 // Copyright (c) 2026 Rin contributors
-// SPDX-License-Identifier: AGPL-3.0-only
-// Additional terms under Section 7: see COPYRIGHT.md.
+// SPDX-License-Identifier: Apache-2.0
 
 pub const CIPHER_LIST: &str = "ALL:!aPSK:!ECDSA+SHA1:!3DES:!SHA256:!SHA384:\
 !DHE-RSA-AES128-SHA:!DHE-RSA-AES256-SHA:!DHE-RSA-AES128-GCM-SHA256:!DHE-RSA-AES256-GCM-SHA384";

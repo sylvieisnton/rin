@@ -32,11 +32,11 @@ official project decisions.
 
 Before accepting or relicensing contributions, the Project Owner must obtain
 legally effective permissions sufficient to distribute, maintain, modify, and
-license the applicable materials.
+license the applicable materials under the relevant terms listed in
+[README.md](README.md#licensing).
 
-Any authority to issue alternative licenses, commercial licenses, or hosting
-permissions covering the designated contributor's materials must be established
-separately.
+Any authority to issue alternative licenses covering the designated contributor's
+materials must be established separately.
 
 This policy does not independently establish such authority.
 
