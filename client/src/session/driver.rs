@@ -1,0 +1,616 @@
+// Copyright (c) 2026 Rin contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under Section 7: see COPYRIGHT.md.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::ops::Bound;
+use std::time::Duration;
+
+use rin_core::params::{DEFAULT_INITIAL_MAX_DATA, DEFAULT_INITIAL_MAX_STREAM_DATA};
+use rin_core::service::ServiceId;
+use rin_core::{
+    CarrierError, ErrorCode, MuxError, Session, SessionError, SessionEvent, StreamId, varint,
+};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{Instant, MissedTickBehavior};
+
+use crate::carrier::{CLOSE_TIMEOUT, CarrierReceiver, CarrierSender};
+use crate::error::ClientError;
+
+use super::stream::{Incoming, StreamReceiver, StreamSender};
+
+pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
+const WRITE_CHUNK_SIZE: usize = 65_536;
+const CONNECTION_CREDIT_THRESHOLD: u64 = DEFAULT_INITIAL_MAX_DATA / 4;
+const STREAM_CREDIT_THRESHOLD: u64 = DEFAULT_INITIAL_MAX_STREAM_DATA / 4;
+const MIN_TICK: Duration = Duration::from_millis(50);
+const MAX_TICK: Duration = Duration::from_secs(1);
+
+type Completion = oneshot::Sender<Result<(), ClientError>>;
+type Opened = oneshot::Sender<Result<(StreamSender, StreamReceiver), ClientError>>;
+
+pub(super) enum Command {
+    Open {
+        service: ServiceId,
+        reply: Opened,
+    },
+    Write {
+        stream_id: StreamId,
+        data: Vec<u8>,
+        fin: bool,
+        done: Completion,
+    },
+    Reset {
+        stream_id: StreamId,
+        code: ErrorCode,
+    },
+    Stop {
+        stream_id: StreamId,
+        code: ErrorCode,
+    },
+    Consumed {
+        stream_id: StreamId,
+        length: u64,
+    },
+    Close,
+}
+
+struct PendingWrite {
+    data: Vec<u8>,
+    offset: usize,
+    fin: bool,
+    done: Completion,
+}
+
+struct Stream {
+    incoming: Option<mpsc::UnboundedSender<Incoming>>,
+    prefix: Option<Vec<u8>>,
+    write: Option<PendingWrite>,
+    sender_open: bool,
+    send_reset: bool,
+    stopped: Option<ErrorCode>,
+    pending_reset: Option<ErrorCode>,
+    pending_stop: Option<ErrorCode>,
+    consumed: u64,
+}
+
+impl Stream {
+    fn schedule_reset(&mut self, code: ErrorCode) {
+        if !self.send_reset {
+            self.send_reset = true;
+            self.pending_reset = Some(code);
+        }
+        self.write = None;
+    }
+}
+
+struct Ending {
+    close_code: Option<ErrorCode>,
+    framing_error: Option<CarrierError>,
+    result: Result<(), ClientError>,
+}
+
+impl Ending {
+    fn close(code: ErrorCode, result: Result<(), ClientError>) -> Self {
+        Self {
+            close_code: Some(code),
+            framing_error: None,
+            result,
+        }
+    }
+
+    fn abort(error: ClientError) -> Self {
+        Self {
+            close_code: None,
+            framing_error: match &error {
+                ClientError::Carrier(framing_error) => Some(*framing_error),
+                _ => None,
+            },
+            result: Err(error),
+        }
+    }
+
+    fn failed(error: SessionError) -> Self {
+        let code = match &error {
+            SessionError::Secure(_) | SessionError::Crypto(_) => {
+                return Self::abort(ClientError::Session(error));
+            }
+            SessionError::Mux(mux_error) => mux_error.code(),
+            SessionError::Frame(frame_error) => frame_error.code(),
+            SessionError::Record(_) => ErrorCode::ENCODING,
+            _ => ErrorCode::PROTOCOL,
+        };
+        Self::close(code, Err(ClientError::Session(error)))
+    }
+}
+
+pub(super) struct Driver {
+    session: Session,
+    sender: CarrierSender,
+    receiver: CarrierReceiver,
+    commands: mpsc::UnboundedReceiver<Command>,
+    handle: mpsc::WeakUnboundedSender<Command>,
+    streams: BTreeMap<StreamId, Stream>,
+    opening: VecDeque<(ServiceId, Opened)>,
+    unsent: Option<StreamId>,
+    cursor: StreamId,
+    pong: Option<u64>,
+    consumed: u64,
+    idle_timeout: Duration,
+    cover_interval_ms: u32,
+    started: Instant,
+    last_receive: Instant,
+    last_ping: Instant,
+    ping_nonce: u64,
+    drain_deadline: Option<Instant>,
+}
+
+impl Driver {
+    pub(super) fn new(
+        session: Session,
+        sender: CarrierSender,
+        receiver: CarrierReceiver,
+        commands: mpsc::UnboundedReceiver<Command>,
+        handle: mpsc::WeakUnboundedSender<Command>,
+        idle_timeout: Duration,
+        cover_interval_ms: u32,
+    ) -> Self {
+        let now = Instant::now();
+        Self {
+            session,
+            sender,
+            receiver,
+            commands,
+            handle,
+            streams: BTreeMap::new(),
+            opening: VecDeque::new(),
+            unsent: None,
+            cursor: StreamId::new(0),
+            pong: None,
+            consumed: 0,
+            idle_timeout,
+            cover_interval_ms,
+            started: now,
+            last_receive: now,
+            last_ping: now,
+            ping_nonce: 0,
+            drain_deadline: None,
+        }
+    }
+
+    pub(super) async fn run(mut self) -> Result<(), ClientError> {
+        let ending = self.drive().await;
+        self.finish(ending).await
+    }
+
+    async fn drive(&mut self) -> Ending {
+        let tick_period = match self.cover_interval_ms {
+            0 => MAX_TICK,
+            interval => Duration::from_millis(u64::from(interval)).clamp(MIN_TICK, MAX_TICK),
+        };
+        let mut tick = tokio::time::interval(tick_period);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+        loop {
+            if let Err(error) = self.pump() {
+                return Ending::failed(error);
+            }
+            let delay = self.session.next_send_delay();
+            if self.drain_deadline.is_some() && self.streams.is_empty() && delay.is_none() {
+                return Ending::close(ErrorCode::NONE, Ok(()));
+            }
+
+            let outcome = tokio::select! {
+                received = self.receiver.receive() => match received {
+                    Ok(Some(record)) => self.receive(&record),
+                    Ok(None) => return Ending::abort(ClientError::CarrierClosed),
+                    Err(error) => return Ending::abort(error),
+                },
+                command = self.commands.recv() => match command {
+                    Some(Command::Close) | None => {
+                        return Ending::close(ErrorCode::NONE, Ok(()));
+                    }
+                    Some(command) => self.command(command).map(|()| None),
+                },
+                permit = self.sender.reserve(), if delay == Some(Duration::ZERO) => match permit {
+                    Ok(permit) => self.session.poll_transmit().map(|record| {
+                        if let Some(record) = record {
+                            permit.send(record);
+                        }
+                        None
+                    }),
+                    Err(error) => return Ending::abort(error),
+                },
+                () = tokio::time::sleep(delay.unwrap_or_default()),
+                    if delay.is_some_and(|delay| !delay.is_zero()) => Ok(None),
+                _ = tick.tick() => self.tick(),
+            };
+            match outcome {
+                Ok(None) => {}
+                Ok(Some(ending)) => return ending,
+                Err(error) => return Ending::failed(error),
+            }
+        }
+    }
+
+    async fn finish(self, ending: Ending) -> Result<(), ClientError> {
+        let Self {
+            mut session,
+            sender,
+            ..
+        } = self;
+        let mut result = ending.result;
+        if let Some(code) = ending.close_code
+            && session.is_established()
+        {
+            let flushed = tokio::time::timeout(CLOSE_TIMEOUT, async {
+                session.close(code, &[])?;
+                while let Some(record) = session.poll_transmit()? {
+                    sender.send(record).await?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap_or(Err(ClientError::CarrierTimeout));
+            result = result.and(flushed);
+        }
+        let closed = sender.close(ending.framing_error).await;
+        match result {
+            Err(ClientError::CarrierClosed) => closed.and(Err(ClientError::CarrierClosed)),
+            result => result,
+        }
+    }
+
+    fn receive(&mut self, record: &[u8]) -> Result<Option<Ending>, SessionError> {
+        self.last_receive = Instant::now();
+        for event in self.session.receive(record)? {
+            if let Some(ending) = self.event(event)? {
+                return Ok(Some(ending));
+            }
+        }
+        Ok(None)
+    }
+
+    fn event(&mut self, event: SessionEvent) -> Result<Option<Ending>, SessionError> {
+        match event {
+            SessionEvent::StreamData {
+                stream_id,
+                fin,
+                payload,
+                ..
+            } => {
+                let length = payload.len() as u64;
+                let incoming = self
+                    .streams
+                    .get_mut(&stream_id)
+                    .and_then(|stream| stream.incoming.as_ref());
+                let delivered = incoming.is_some_and(|incoming| {
+                    payload.is_empty() || incoming.send(Incoming::Data(payload)).is_ok()
+                });
+                if !delivered {
+                    self.return_connection_credit(length)?;
+                }
+                if fin
+                    && let Some(stream) = self.streams.get_mut(&stream_id)
+                    && let Some(incoming) = stream.incoming.take()
+                {
+                    let _ = incoming.send(Incoming::Finished);
+                    self.settle(stream_id)?;
+                }
+            }
+            SessionEvent::StreamReset { stream_id, code } => {
+                if let Some(stream) = self.streams.get_mut(&stream_id)
+                    && let Some(incoming) = stream.incoming.take()
+                {
+                    let _ = incoming.send(Incoming::Reset(code));
+                    self.settle(stream_id)?;
+                }
+            }
+            SessionEvent::StopSending { stream_id, code } => {
+                if let Some(stream) = self.streams.get_mut(&stream_id) {
+                    stream.stopped = Some(code);
+                    if let Some(write) = stream.write.take() {
+                        let _ = write.done.send(Err(ClientError::StreamReset { code }));
+                    }
+                    stream.schedule_reset(code);
+                    self.settle(stream_id)?;
+                }
+            }
+            SessionEvent::Ping { nonce, ack: false } => self.pong = Some(nonce),
+            SessionEvent::GoAway { last_stream_id, .. } => self.drain(last_stream_id)?,
+            SessionEvent::ConnectionClose { code, .. } => {
+                return Ok(Some(Ending {
+                    close_code: None,
+                    framing_error: None,
+                    result: if code == ErrorCode::NONE {
+                        Ok(())
+                    } else {
+                        Err(ClientError::ClosedByPeer { code })
+                    },
+                }));
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    fn command(&mut self, command: Command) -> Result<(), SessionError> {
+        match command {
+            Command::Open { service, reply } => self.opening.push_back((service, reply)),
+            Command::Write {
+                stream_id,
+                data,
+                fin,
+                done,
+            } => self.write(stream_id, data, fin, done),
+            Command::Reset { stream_id, code } => {
+                if let Some(stream) = self.streams.get_mut(&stream_id) {
+                    stream.sender_open = false;
+                    stream.schedule_reset(code);
+                    self.settle(stream_id)?;
+                }
+            }
+            Command::Stop { stream_id, code } => {
+                if let Some(stream) = self.streams.get_mut(&stream_id)
+                    && stream.incoming.take().is_some()
+                {
+                    stream.pending_stop = Some(code);
+                    self.settle(stream_id)?;
+                }
+            }
+            Command::Consumed { stream_id, length } => {
+                self.return_connection_credit(length)?;
+                if let Some(stream) = self.streams.get_mut(&stream_id)
+                    && stream.incoming.is_some()
+                {
+                    stream.consumed += length;
+                    if stream.consumed >= STREAM_CREDIT_THRESHOLD {
+                        let increment = std::mem::take(&mut stream.consumed);
+                        self.session.grant_stream_data(stream_id, increment)?;
+                    }
+                }
+            }
+            Command::Close => {}
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, stream_id: StreamId, mut data: Vec<u8>, fin: bool, done: Completion) {
+        let Some(stream) = self.streams.get_mut(&stream_id) else {
+            let _ = done.send(Err(if self.drain_deadline.is_some() {
+                ClientError::Draining
+            } else {
+                ClientError::SessionClosed
+            }));
+            return;
+        };
+        if fin {
+            stream.sender_open = false;
+        }
+        if let Some(code) = stream.stopped {
+            let _ = done.send(Err(ClientError::StreamReset { code }));
+            return;
+        }
+        let mut offset = 0;
+        if let Some(mut earlier) = stream.write.take() {
+            earlier.data.append(&mut data);
+            data = earlier.data;
+            offset = earlier.offset;
+        }
+        stream.write = Some(PendingWrite {
+            data,
+            offset,
+            fin,
+            done,
+        });
+    }
+
+    fn pump(&mut self) -> Result<(), SessionError> {
+        if !self.session.is_established() {
+            return Ok(());
+        }
+        while self.session.next_send_delay().is_none() {
+            if let Some(nonce) = self.pong.take() {
+                self.session.pong(nonce)?;
+                continue;
+            }
+            self.open_streams()?;
+            if !self.admit()? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn open_streams(&mut self) -> Result<(), SessionError> {
+        while self.unsent.is_none() {
+            let Some((service, reply)) = self.opening.pop_front() else {
+                break;
+            };
+            let Some(commands) = self.handle.upgrade() else {
+                break;
+            };
+            if reply.is_closed() {
+                continue;
+            }
+            if self.drain_deadline.is_some() {
+                let _ = reply.send(Err(ClientError::Draining));
+                continue;
+            }
+            let mut prefix = Vec::new();
+            varint::encode_into(service.to_u64(), &mut prefix)?;
+            let stream_id = match self.session.open_bidi() {
+                Ok(stream_id) => stream_id,
+                Err(SessionError::Mux(MuxError::StreamLimit { .. })) => {
+                    let _ = reply.send(Err(ClientError::StreamLimit));
+                    continue;
+                }
+                Err(SessionError::Mux(MuxError::Draining { .. })) => {
+                    let _ = reply.send(Err(ClientError::Draining));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let (incoming, received) = mpsc::unbounded_channel();
+            self.streams.insert(
+                stream_id,
+                Stream {
+                    incoming: Some(incoming),
+                    prefix: Some(prefix),
+                    write: None,
+                    sender_open: true,
+                    send_reset: false,
+                    stopped: None,
+                    pending_reset: None,
+                    pending_stop: None,
+                    consumed: 0,
+                },
+            );
+            self.unsent = Some(stream_id);
+            let _ = reply.send(Ok((
+                StreamSender::new(stream_id, commands.clone()),
+                StreamReceiver::new(stream_id, commands, received),
+            )));
+        }
+        Ok(())
+    }
+
+    fn admit(&mut self) -> Result<bool, SessionError> {
+        let after = (Bound::Excluded(self.cursor), Bound::Unbounded);
+        let ready: Vec<StreamId> = self
+            .streams
+            .range(after)
+            .chain(self.streams.range(..=self.cursor))
+            .filter(|(_, stream)| stream.prefix.is_some() || stream.write.is_some())
+            .map(|(stream_id, _)| *stream_id)
+            .collect();
+        for stream_id in ready {
+            if self.advance(stream_id)? {
+                self.cursor = stream_id;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn advance(&mut self, stream_id: StreamId) -> Result<bool, SessionError> {
+        let Some(stream) = self.streams.get_mut(&stream_id) else {
+            return Ok(false);
+        };
+        let capacity =
+            usize::try_from(self.session.send_capacity(stream_id)?).unwrap_or(usize::MAX);
+        if let Some(prefix) = &stream.prefix {
+            if capacity < prefix.len() {
+                return Ok(false);
+            }
+            self.session.send_data(stream_id, prefix, false)?;
+            stream.prefix = None;
+            self.unsent = None;
+        } else {
+            let Some(write) = stream.write.as_mut() else {
+                return Ok(false);
+            };
+            let remaining = write.data.len() - write.offset;
+            let length = remaining.min(capacity).min(WRITE_CHUNK_SIZE);
+            if length == 0 && remaining != 0 {
+                return Ok(false);
+            }
+            let last = length == remaining;
+            let end = write.offset + length;
+            self.session
+                .send_data(stream_id, &write.data[write.offset..end], write.fin && last)?;
+            write.offset = end;
+            if last && let Some(write) = stream.write.take() {
+                let _ = write.done.send(Ok(()));
+            }
+        }
+        self.settle(stream_id)?;
+        Ok(true)
+    }
+
+    fn settle(&mut self, stream_id: StreamId) -> Result<(), SessionError> {
+        let Some(stream) = self.streams.get_mut(&stream_id) else {
+            return Ok(());
+        };
+        if stream.prefix.is_some() {
+            return Ok(());
+        }
+        if let Some(code) = stream.pending_reset.take() {
+            self.session.reset_stream(stream_id, code)?;
+        }
+        if let Some(code) = stream.pending_stop.take() {
+            self.session.stop_sending(stream_id, code)?;
+        }
+        if !stream.sender_open && stream.incoming.is_none() && stream.write.is_none() {
+            self.streams.remove(&stream_id);
+        }
+        Ok(())
+    }
+
+    fn drain(&mut self, last_stream_id: u64) -> Result<(), SessionError> {
+        self.drain_deadline
+            .get_or_insert_with(|| Instant::now() + DRAIN_TIMEOUT);
+        for (_, reply) in self.opening.drain(..) {
+            let _ = reply.send(Err(ClientError::Draining));
+        }
+        let refused: Vec<StreamId> = self
+            .streams
+            .keys()
+            .copied()
+            .filter(|stream_id| stream_id.value() > last_stream_id)
+            .collect();
+        for stream_id in refused {
+            let Some(stream) = self.streams.remove(&stream_id) else {
+                continue;
+            };
+            if let Some(incoming) = stream.incoming {
+                let _ = incoming.send(Incoming::Reset(ErrorCode::SHUTTING_DOWN));
+            }
+            if let Some(write) = stream.write {
+                let _ = write.done.send(Err(ClientError::Draining));
+            }
+            if stream.prefix.is_some() {
+                self.unsent = None;
+            } else if !stream.send_reset {
+                self.session
+                    .reset_stream(stream_id, ErrorCode::SHUTTING_DOWN)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn return_connection_credit(&mut self, length: u64) -> Result<(), SessionError> {
+        self.consumed += length;
+        if self.consumed >= CONNECTION_CREDIT_THRESHOLD {
+            let increment = std::mem::take(&mut self.consumed);
+            self.session.grant_data(increment)?;
+        }
+        Ok(())
+    }
+
+    fn tick(&mut self) -> Result<Option<Ending>, SessionError> {
+        let now = Instant::now();
+        if self.drain_deadline.is_some_and(|deadline| now >= deadline) {
+            return Ok(Some(Ending::close(ErrorCode::NONE, Ok(()))));
+        }
+        let silence = now - self.last_receive;
+        if silence >= self.idle_timeout {
+            return Ok(Some(Ending::close(
+                ErrorCode::IDLE_TIMEOUT,
+                Err(ClientError::IdleTimeout),
+            )));
+        }
+        let ping_after = self.idle_timeout / 3;
+        if silence >= ping_after && now - self.last_ping >= ping_after {
+            self.last_ping = now;
+            self.ping_nonce = self.ping_nonce.wrapping_add(1);
+            self.session.ping(self.ping_nonce)?;
+        }
+        if self.cover_interval_ms != 0 {
+            let elapsed = u64::try_from((now - self.started).as_millis()).unwrap_or(u64::MAX);
+            let idle = self.streams.values().all(|stream| stream.write.is_none());
+            self.session.cover_traffic(elapsed, idle)?;
+        }
+        Ok(None)
+    }
+}

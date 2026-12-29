@@ -1,0 +1,228 @@
+// Copyright (c) 2026 Rin contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional terms under Section 7: see COPYRIGHT.md.
+
+use std::time::Duration;
+
+use btls::rand::rand_bytes;
+use rin_core::params::{
+    DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_INITIAL_MAX_DATA, DEFAULT_INITIAL_MAX_STREAM_DATA,
+    FEATURE_PADDING, FEATURE_SESSION_DRAIN, Param, Profile, SessionParams,
+};
+use rin_core::service::ServiceId;
+use rin_core::{
+    ClientAuth, ClientConfig, ErrorCode, MuxLimits, PaddingMode, ProfilePolicy, Session,
+    SessionEvent,
+};
+use tokio::sync::mpsc;
+
+use crate::carrier::{CarrierReceiver, CarrierSender, Dialed, dial};
+use crate::config::{Config, ProfileSettings};
+use crate::credentials::load_credentials;
+use crate::discovery::ServerTrust;
+use crate::error::ClientError;
+use crate::tls::TlsClient;
+
+use super::SessionHandle;
+use super::driver::Driver;
+
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+const PROTOCOL_VERSION: u16 = 0x0100;
+const CIPHER_SUITE: u16 = 1;
+const SERVICE_VERSION: u16 = 1;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Requirements {
+    pub features: u64,
+    pub services: Vec<ServiceId>,
+}
+
+pub async fn connect(
+    config: &Config,
+    trust: &ServerTrust,
+    tls: &TlsClient,
+    requirements: &Requirements,
+) -> Result<SessionHandle, ClientError> {
+    let auth = load_credentials(&config.auth)?;
+    let server_token_key = match (&auth, trust.token_key) {
+        (_, Some(token_key)) => token_key,
+        (ClientAuth::None, None) => [0; 32],
+        (ClientAuth::Token { .. }, None) => return Err(ClientError::MissingTokenKeySource),
+    };
+    let mut required = requirements.features;
+    if config.profile.as_ref().is_some_and(needs_padding) {
+        required |= FEATURE_PADDING;
+    }
+    let offered = required | FEATURE_SESSION_DRAIN | FEATURE_PADDING;
+
+    let Dialed {
+        sender,
+        mut receiver,
+        cover,
+    } = dial(config, trust, tls).await?;
+    let client = ClientConfig {
+        server_identity: trust.identity_key,
+        server_token_key,
+        client_nonce: random()?,
+        client_eph_private: random()?,
+        auth,
+        params: client_params(config, offered)?,
+        version_min: PROTOCOL_VERSION,
+        version_max: PROTOCOL_VERSION,
+        cipher_suite: CIPHER_SUITE,
+        mux_limits: MuxLimits::new(
+            0,
+            0,
+            DEFAULT_INITIAL_MAX_DATA,
+            DEFAULT_INITIAL_MAX_STREAM_DATA,
+        ),
+        idle_timeout_ms: DEFAULT_IDLE_TIMEOUT_MS,
+    };
+    let mut session = match (cover, &config.profile) {
+        (Some(cover), Some(profile)) => Session::new_profiled_client(
+            client,
+            ProfilePolicy::new(cover, profile.shaping.clone())?,
+        )?,
+        _ => Session::new_client(client)?,
+    };
+
+    tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        handshake(&mut session, &sender, &mut receiver),
+    )
+    .await
+    .unwrap_or(Err(ClientError::HandshakeTimeout))?;
+
+    let (features, services, idle_timeout_ms) = {
+        let peer = session.peer_params().ok_or(ClientError::SessionClosed)?;
+        let services: Vec<u64> = peer
+            .entries()
+            .iter()
+            .filter_map(|param| match param {
+                Param::Service(service)
+                    if (service.min_version..=service.max_version).contains(&SERVICE_VERSION) =>
+                {
+                    Some(service.service)
+                }
+                _ => None,
+            })
+            .collect();
+        (peer.feature_bits(), services, peer.idle_timeout_ms())
+    };
+    let missing_features = required & !features;
+    let missing_service = requirements
+        .services
+        .iter()
+        .map(|service| service.to_u64())
+        .find(|service| !services.contains(service));
+    if missing_features != 0 || missing_service.is_some() {
+        session.close(ErrorCode::UNSUPPORTED, &[])?;
+        flush(&mut session, &sender).await?;
+        sender.close(None).await?;
+        return Err(match missing_service {
+            Some(service) => ClientError::MissingService { service },
+            None => ClientError::MissingFeature {
+                features: missing_features,
+            },
+        });
+    }
+
+    let cover_interval_ms = config
+        .profile
+        .as_ref()
+        .map_or(0, |profile| profile.shaping.cover_interval_ms);
+    let (commands, queue) = mpsc::unbounded_channel();
+    let driver = Driver::new(
+        session,
+        sender,
+        receiver,
+        queue,
+        commands.downgrade(),
+        Duration::from_millis(u64::from(idle_timeout_ms.min(DEFAULT_IDLE_TIMEOUT_MS))),
+        cover_interval_ms,
+    );
+    Ok(SessionHandle {
+        commands,
+        driver: tokio::spawn(driver.run()),
+        features,
+        services,
+    })
+}
+
+async fn handshake(
+    session: &mut Session,
+    sender: &CarrierSender,
+    receiver: &mut CarrierReceiver,
+) -> Result<(), ClientError> {
+    let mut retried = false;
+    loop {
+        flush(session, sender).await?;
+        if session.is_established() {
+            return Ok(());
+        }
+        let record = receiver
+            .receive()
+            .await?
+            .ok_or(ClientError::CarrierClosed)?;
+        for event in session.receive(&record)? {
+            match event {
+                SessionEvent::Retry { .. } if !retried => {
+                    retried = true;
+                    session.retry(random()?, random()?)?;
+                }
+                SessionEvent::Retry { .. } => {
+                    return Err(ClientError::HandshakeRejected {
+                        code: ErrorCode::PROTOCOL,
+                    });
+                }
+                SessionEvent::HandshakeFailed { code } => {
+                    flush(session, sender).await?;
+                    return Err(ClientError::HandshakeRejected { code });
+                }
+                _ => {}
+            }
+        }
+        if session.is_closed() {
+            return Err(ClientError::SessionClosed);
+        }
+    }
+}
+
+async fn flush(session: &mut Session, sender: &CarrierSender) -> Result<(), ClientError> {
+    while let Some(record) = session.poll_transmit()? {
+        sender.send(record).await?;
+    }
+    Ok(())
+}
+
+fn client_params(config: &Config, features: u64) -> Result<Vec<u8>, ClientError> {
+    let mut params = SessionParams::new();
+    params.push(Param::InitialMaxData(DEFAULT_INITIAL_MAX_DATA));
+    params.push(Param::InitMaxStrData(DEFAULT_INITIAL_MAX_STREAM_DATA));
+    params.push(Param::InitMaxStr2(0));
+    params.push(Param::InitMaxStr1(0));
+    params.push(Param::IdleTimeoutMs(DEFAULT_IDLE_TIMEOUT_MS));
+    params.push(Param::FeatureBits(features));
+    if let Some(profile) = &config.profile {
+        params.push(Param::Profile(vec![Profile {
+            id: profile.shaping.profile.get(),
+            padding: profile.shaping.padding.to_u8(),
+            timing: profile.shaping.timing.to_u8(),
+        }]));
+    }
+    let mut encoded = Vec::new();
+    params
+        .encode(&mut encoded)
+        .map_err(|_| ClientError::InvalidRequest)?;
+    Ok(encoded)
+}
+
+fn needs_padding(profile: &ProfileSettings) -> bool {
+    profile.shaping.padding != PaddingMode::None || profile.shaping.cover_interval_ms != 0
+}
+
+fn random() -> Result<[u8; 32], ClientError> {
+    let mut bytes = [0; 32];
+    rand_bytes(&mut bytes)?;
+    Ok(bytes)
+}

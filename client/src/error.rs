@@ -8,7 +8,9 @@ use std::path::PathBuf;
 
 use btls::error::ErrorStack;
 use rin_core::crypto::token::TokenError;
-use rin_core::{CarrierError, DiscoveryError, ShapingError, WebSocketError};
+use rin_core::{
+    CarrierError, DiscoveryError, ErrorCode, SessionError, ShapingError, WebSocketError,
+};
 
 use crate::config::CarrierKind;
 
@@ -67,6 +69,17 @@ pub enum ClientError {
     WebSocketFrame,
     Http2Unavailable,
     TunnelRejected { status: u16 },
+    Session(SessionError),
+    HandshakeTimeout,
+    HandshakeRejected { code: ErrorCode },
+    MissingFeature { features: u64 },
+    MissingService { service: u64 },
+    SessionClosed,
+    ClosedByPeer { code: ErrorCode },
+    IdleTimeout,
+    StreamLimit,
+    Draining,
+    StreamReset { code: ErrorCode },
 }
 
 impl fmt::Display for ClientError {
@@ -199,6 +212,25 @@ impl fmt::Display for ClientError {
                     "tunnel request was rejected with HTTP status {status}"
                 )
             }
+            Self::Session(error) => write!(formatter, "session failed: {error:?}"),
+            Self::HandshakeTimeout => formatter.write_str("handshake timed out"),
+            Self::HandshakeRejected { code } => {
+                write!(formatter, "handshake rejected with code {code}")
+            }
+            Self::MissingFeature { features } => {
+                write!(formatter, "server lacks required features {features:#06x}")
+            }
+            Self::MissingService { service } => {
+                write!(formatter, "server lacks required service {service}")
+            }
+            Self::SessionClosed => formatter.write_str("session is closed"),
+            Self::ClosedByPeer { code } => {
+                write!(formatter, "server closed the session with code {code}")
+            }
+            Self::IdleTimeout => formatter.write_str("session idle timeout"),
+            Self::StreamLimit => formatter.write_str("stream limit reached"),
+            Self::Draining => formatter.write_str("session is draining"),
+            Self::StreamReset { code } => write!(formatter, "stream was reset with code {code}"),
         }
     }
 }
@@ -269,5 +301,11 @@ impl From<http2::Error> for ClientError {
 impl From<CarrierError> for ClientError {
     fn from(error: CarrierError) -> Self {
         Self::Carrier(error)
+    }
+}
+
+impl From<SessionError> for ClientError {
+    fn from(error: SessionError) -> Self {
+        Self::Session(error)
     }
 }

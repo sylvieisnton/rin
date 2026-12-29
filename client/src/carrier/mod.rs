@@ -62,6 +62,17 @@ impl CarrierSender {
             .map_err(|_| ClientError::CarrierClosed)
     }
 
+    pub(crate) fn reserve(&self) -> impl Future<Output = Result<SendPermit, ClientError>> + use<> {
+        let queue = self.queue.clone();
+        async move {
+            queue
+                .reserve_owned()
+                .await
+                .map(SendPermit)
+                .map_err(|_| ClientError::CarrierClosed)
+        }
+    }
+
     pub async fn close(self, framing_error: Option<CarrierError>) -> Result<(), ClientError> {
         let Self { queue, mut writer } = self;
         let finished = tokio::time::timeout(CLOSE_TIMEOUT, async {
@@ -77,6 +88,14 @@ impl CarrierSender {
                 Err(ClientError::CarrierTimeout)
             }
         }
+    }
+}
+
+pub(crate) struct SendPermit(mpsc::OwnedPermit<Outbound>);
+
+impl SendPermit {
+    pub(crate) fn send(self, record: Vec<u8>) {
+        self.0.send(Outbound::Record(record));
     }
 }
 
