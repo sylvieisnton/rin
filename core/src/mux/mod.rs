@@ -309,7 +309,7 @@ impl Mux {
     }
 
     pub fn receive_frame<'a>(&mut self, frame: Frame<'a>) -> Result<MuxEvent<'a>, MuxError> {
-        if self.closed {
+        if self.closed && !matches!(frame, Frame::Padding { .. }) {
             return Err(MuxError::ConnectionClosed);
         }
         if let Some(cutoffs) = self.sent_goaway {
