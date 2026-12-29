@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use btls::error::ErrorStack;
 use rin_core::crypto::token::TokenError;
 use rin_core::{
-    CarrierError, DiscoveryError, ErrorCode, ParamsError, ServiceError, SessionError, ShapingError,
-    WebSocketError,
+    CarrierError, ConfigError, DiscoveryError, ErrorCode, ParamsError, ServiceError, SessionError,
+    ShapingError, WebSocketError,
 };
 
 use crate::config::CarrierKind;
@@ -91,6 +91,12 @@ pub enum ClientError {
     ListenNotLoopback,
     Local(io::Error),
     NoDefaultInterface,
+    InvalidExclusion { entry: String },
+    MissingResolver,
+    NoUsableResolver,
+    IpConfig(ConfigError),
+    Tunnel(io::Error),
+    HostCommand { command: String, message: String },
 }
 
 impl fmt::Display for ClientError {
@@ -263,6 +269,21 @@ impl fmt::Display for ClientError {
             Self::NoDefaultInterface => {
                 formatter.write_str("no default route found; set interface in the configuration")
             }
+            Self::InvalidExclusion { entry } => write!(
+                formatter,
+                "exclude entry {entry:?} is not an address, a prefix, or a lowercase domain"
+            ),
+            Self::MissingResolver => {
+                formatter.write_str("tunnel routes require at least one entry in dns_servers")
+            }
+            Self::NoUsableResolver => {
+                formatter.write_str("none of the dns_servers can be reached through the tunnel")
+            }
+            Self::IpConfig(error) => write!(formatter, "invalid IP configuration: {error:?}"),
+            Self::Tunnel(error) => write!(formatter, "cannot open the tunnel device: {error}"),
+            Self::HostCommand { command, message } => {
+                write!(formatter, "`{command}` failed: {message}")
+            }
         }
     }
 }
@@ -273,7 +294,7 @@ impl std::error::Error for ClientError {
             Self::Io { error, .. } | Self::Connect { error, .. } | Self::Local(error) => {
                 Some(error)
             }
-            Self::Transport(error) => Some(error),
+            Self::Transport(error) | Self::Tunnel(error) => Some(error),
             Self::TlsSetup(error) => Some(error),
             Self::Tls(error) => Some(error),
             Self::Http(error) => Some(error),
@@ -353,5 +374,11 @@ impl From<ServiceError> for ClientError {
 impl From<ParamsError> for ClientError {
     fn from(error: ParamsError) -> Self {
         Self::Params(error)
+    }
+}
+
+impl From<ConfigError> for ClientError {
+    fn from(error: ConfigError) -> Self {
+        Self::IpConfig(error)
     }
 }

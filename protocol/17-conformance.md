@@ -22,6 +22,12 @@ Implementations claiming external VPN passthrough (section 11.7) MUST also verif
 - When socket policy denies the VPN destination, a valid IP lease cannot authorize passthrough, and neither a denial nor session loss triggers a direct connection.
 - A VPN server given as a DNS name reaches the relay as a name, with no local lookup of that name.
 
+Implementations claiming client host configuration (section 11.8) MUST also verify:
+- Only destinations both offered by the relay and authorized locally are routed into the tunnel, and excluded destinations bypass it.
+- The relay remains reachable outside the tunnel while a default route is installed.
+- While any tunnel route is installed, lookups use only the local resolvers through the tunnel, and `DNS_SERVER` values from the relay are not applied.
+- A failed host configuration and a lease termination leave no interface, route, or DNS change behind.
+
 Basic vectors:
 
 ```text

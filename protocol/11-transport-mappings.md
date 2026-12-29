@@ -59,9 +59,7 @@ The request body carries client records and the response body carries server rec
 
 In either IP mode, the client MUST wait for IP OK before forwarding packets. The response MUST contain one `MTU`, one `DELIVERY` set to 1, and at least one `ADDRESS` (section 10.3). Missing, duplicate singleton, or invalid values require resetting the IP stream with `INVALID_REQUEST`. Apply the negotiated MTU and section 10 packet checks, carrying each packet in a reliable capsule (section 10.4).
 
-Clients configuring a host interface MUST keep a route to the HTTPS peer outside the tunnel and apply only locally authorized routes and DNS settings. A default route requires explicit local authorization for its address family. If host configuration fails, roll back partial changes and reset the IP stream with `INTERNAL_ERROR`.
-
-On lease termination (section 10.2), clients MUST stop forwarding and undo the interface, route, and DNS changes owned by that lease. On normal session closure (section 8), each side ends its HTTP body with `END_STREAM`. A premature HTTP `END_STREAM`, HTTP reset, or transport loss ends the entire Rin session locally with `PROTOCOL_ERROR`, discarding incomplete records and releasing its leases and sockets. A new POST requires a fresh handshake and new service requests.
+Clients configuring a host interface MUST follow section 11.8. On normal session closure (section 8), each side ends its HTTP body with `END_STREAM`. A premature HTTP `END_STREAM`, HTTP reset, or transport loss ends the entire Rin session locally with `PROTOCOL_ERROR`, discarding incomplete records and releasing its leases and sockets. A new POST requires a fresh handshake and new service requests.
 
 ### 11.6.3 Direct and upstream VPN leases
 
@@ -87,3 +85,23 @@ Passthrough requires the advertised socket service and, for UDP, the negotiated 
     - Open one section 9.3 flow per local association and fixed remote endpoint with delivery `RELIABLE` (1), carrying one UDP payload per capsule in each direction. The relay MUST discard replies from other endpoints, and changing destinations requires a new authorized request.
 
 The adapter MUST report socket failure to the VPN client on service ERROR, `RESET`, or session loss, and MUST NOT retry directly or replay buffered VPN traffic on a new stream. Service OK indicates socket readiness only. The VPN client MUST authenticate its own peer before declaring VPN success.
+
+## 11.8 Client host configuration
+
+These rules apply to any carrier when a client configures a host interface for an IP lease.
+
+The client MUST keep a route to the relay outside the tunnel and apply only locally authorized routes and DNS settings. A default route requires explicit local authorization for its address family.
+
+- Routes
+    - The client installs only the overlap of the `ROUTE` values offered by the relay (section 10.3) and the destinations authorized locally. Blackhole routes are not installed. If the relay offers no route, none is installed and DNS settings are unchanged.
+    - More specific routes that the host already has, such as those of the local network, keep their precedence.
+- Exclusions
+    - A client MAY let the user list addresses, prefixes, and domain names that bypass the tunnel. An exclusion takes precedence over every tunnel route.
+    - Excluded domain names are resolved after the tunnel resolvers are in place and SHOULD be resolved again periodically. Domain exclusion is best effort: it does not cover subdomains, or addresses that change between lookups.
+- DNS
+    - Resolvers come from local configuration only. The client MUST NOT apply `DNS_SERVER` values from the relay. A configuration that authorizes any route MUST name at least one resolver.
+    - While any tunnel route is installed, the client MUST send all lookups to these resolvers through the tunnel, adding a host route for each one even if the relay did not offer it. The relay still enforces the lease's remote prefixes on that traffic (section 10.6).
+    - A resolver whose address family the lease does not carry, or that an exclusion covers, is skipped. If none remains, host configuration fails.
+
+If host configuration fails, the client MUST roll back partial changes and reset the IP stream with `INTERNAL_ERROR`. On lease termination (section 10.2), it MUST stop forwarding and undo the interface, route, and DNS changes owned by that lease.
+

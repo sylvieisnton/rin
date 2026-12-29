@@ -14,6 +14,7 @@ pub mod interface;
 pub mod services;
 pub mod session;
 pub mod tls;
+pub mod vpn;
 
 pub use carrier::{CLOSE_TIMEOUT, CarrierReceiver, CarrierSender, DIAL_TIMEOUT, Dialed, dial};
 pub use config::{
@@ -33,3 +34,5 @@ pub use session::{
     connect,
 };
 pub use tls::{Alpn, TlsClient, connect_plaintext};
+pub use vpn::HostInterface;
+pub use vpn::dns::resolve_domains;

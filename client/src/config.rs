@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rin_core::service::MIN_INTERFACE_MTU;
+use rin_core::service::{MIN_INTERFACE_MTU, valid_dns_name};
 use rin_core::{
     CarrierShape, DeliveryMode, IpPrefix, PaddingMode, ProfileId, ShapingConfig, SubprotocolPolicy,
     TimingMode,
@@ -18,6 +18,7 @@ use rin_core::{
 use serde::Deserialize;
 
 use crate::error::ClientError;
+use crate::vpn::routes::host_prefix;
 
 pub const MAX_CONFIG_SIZE: usize = 65_536;
 
@@ -267,6 +268,8 @@ pub struct VpnConfig {
     pub default_route_ipv4: bool,
     pub default_route_ipv6: bool,
     pub dns_servers: Vec<IpAddr>,
+    pub excluded_prefixes: Vec<IpPrefix>,
+    pub excluded_domains: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -597,6 +600,8 @@ struct RawVpn {
     default_route: Vec<RawFamily>,
     #[serde(default)]
     dns_servers: Vec<IpAddr>,
+    #[serde(default)]
+    exclude: Vec<String>,
 }
 
 impl RawVpn {
@@ -606,6 +611,27 @@ impl RawVpn {
         }
         if let Some(mtu) = self.mtu.filter(|mtu| *mtu < MIN_INTERFACE_MTU) {
             return Err(ClientError::InvalidMtu { mtu });
+        }
+        let routed = !self.routes.is_empty() || !self.default_route.is_empty();
+        if routed && self.dns_servers.is_empty() {
+            return Err(ClientError::MissingResolver);
+        }
+        let mut excluded_prefixes = Vec::new();
+        let mut excluded_domains = Vec::new();
+        for entry in self.exclude {
+            if entry.contains('/') {
+                excluded_prefixes.push(parse_route(&entry)?);
+            } else if let Ok(address) = entry.parse() {
+                excluded_prefixes.push(host_prefix(address));
+            } else if valid_dns_name(&entry)
+                && entry
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+            {
+                excluded_domains.push(entry);
+            } else {
+                return Err(ClientError::InvalidExclusion { entry });
+            }
         }
         Ok(VpnConfig {
             lease: self.lease,
@@ -623,6 +649,8 @@ impl RawVpn {
             default_route_ipv4: self.default_route.contains(&RawFamily::Ipv4),
             default_route_ipv6: self.default_route.contains(&RawFamily::Ipv6),
             dns_servers: self.dns_servers,
+            excluded_prefixes,
+            excluded_domains,
         })
     }
 }
