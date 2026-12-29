@@ -24,6 +24,7 @@ use crate::config::Config;
 use crate::credentials::Credentials;
 use crate::discovery::unix_time;
 use crate::error::ServerError;
+use crate::gateway::Gateway;
 use crate::policy::Access;
 use crate::services::{Context, Network, Offer};
 
@@ -47,6 +48,7 @@ pub(crate) struct Acceptor {
     cover_interval_ms: u32,
     admission: Arc<Admission>,
     network: Arc<Network>,
+    gateway: Option<Arc<Gateway>>,
 }
 
 impl Acceptor {
@@ -54,6 +56,7 @@ impl Acceptor {
         config: &Config,
         credentials: &Credentials,
         admission: Arc<Admission>,
+        gateway: Option<Arc<Gateway>>,
     ) -> Self {
         Self {
             identity_key: *credentials.identity_key(),
@@ -64,6 +67,7 @@ impl Acceptor {
             cover_interval_ms: config.shaping.cover_interval_ms,
             admission,
             network: Arc::new(Network::new(config.allowed_destinations.clone())),
+            gateway,
         }
     }
 
@@ -252,7 +256,7 @@ impl Acceptor {
         let peer_features = session
             .peer_params()
             .map_or(0, |params| params.feature_bits());
-        let offer = Offer::new(&access, peer_features);
+        let offer = Offer::new(&access, peer_features, self.gateway.is_some());
         let params = self.params(max_record_size, unix_time()?, &offer, profile)?;
         session.accept_client_with(&params, mux_limits())?;
         Ok(Some(Context {
@@ -260,6 +264,7 @@ impl Acceptor {
             access,
             offer,
             capabilities: params,
+            gateway: self.gateway.clone(),
         }))
     }
 }

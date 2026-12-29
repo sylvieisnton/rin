@@ -68,6 +68,17 @@ pub enum ServerError {
     HandshakeRejected,
     IdleTimeout,
     TokenExpired,
+    Host {
+        command: String,
+        detail: String,
+    },
+    Tunnel(io::Error),
+    InterfaceExists {
+        interface: String,
+    },
+    ForwardingDisabled {
+        setting: &'static str,
+    },
     ClosedByPeer {
         code: ErrorCode,
     },
@@ -129,6 +140,14 @@ impl fmt::Display for ServerError {
             Self::HandshakeRejected => formatter.write_str("handshake rejected"),
             Self::IdleTimeout => formatter.write_str("idle timeout"),
             Self::TokenExpired => formatter.write_str("token expired"),
+            Self::Host { command, detail } => write!(formatter, "`{command}` failed: {detail}"),
+            Self::Tunnel(error) => write!(formatter, "cannot open the tunnel device: {error}"),
+            Self::InterfaceExists { interface } => {
+                write!(formatter, "network interface {interface} already exists")
+            }
+            Self::ForwardingDisabled { setting } => {
+                write!(formatter, "the gateway needs {setting}=1")
+            }
             Self::ClosedByPeer { code } => write!(formatter, "closed by peer: {code:?}"),
         }
     }

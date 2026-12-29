@@ -63,7 +63,7 @@ Clients configuring a host interface MUST follow section 11.8. On normal session
 
 ### 11.6.3 Direct and upstream VPN leases
 
-The operator assigns each lease one gateway policy (section 10.1). Direct leases use the relay's normal gateway. Upstream leases bind to one operator-configured VPN tunnel whose credentials and peer authentication the relay manages independently of Rin.
+The operator assigns each lease one gateway policy (section 10.1). Direct leases use the relay's normal gateway. Upstream leases bind to one existing network interface, such as a VPN tunnel, named by the operator. The operator establishes that tunnel and manages its credentials and peer authentication outside the relay. The relay does not create or configure it.
 
 The client selects the gateway policy by exact `LEASE` name from trusted configuration. Different policies MUST use distinct names, and operators MUST NOT repurpose an upstream name for direct forwarding. A client cannot verify the relay's actual forwarding path from IP OK alone.
 

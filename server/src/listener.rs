@@ -26,6 +26,7 @@ use crate::config::Config;
 use crate::credentials::Credentials;
 use crate::discovery::Publisher;
 use crate::error::ServerError;
+use crate::gateway::Gateway;
 use crate::session::Acceptor;
 use crate::tls::TlsServer;
 
@@ -56,6 +57,7 @@ pub struct Relay {
     stream_address: Option<SocketAddr>,
     admission: Arc<Admission>,
     shared: Arc<Shared>,
+    gateway: Option<Arc<Gateway>>,
 }
 
 impl Relay {
@@ -72,11 +74,17 @@ impl Relay {
         };
         let publisher = Publisher::open(config, &credentials)?;
         let admission = Arc::new(Admission::new(&config.revoked_tokens)?);
+        let gateway = config.gateway.clone().map(Gateway::start).transpose()?;
         let shared = Arc::new(Shared {
             tls,
             publisher,
             camouflage: Camouflage::new(config),
-            sessions: Acceptor::new(config, &credentials, Arc::clone(&admission)),
+            sessions: Acceptor::new(
+                config,
+                &credentials,
+                Arc::clone(&admission),
+                gateway.clone(),
+            ),
         });
         Ok(Self {
             listener,
@@ -85,6 +93,7 @@ impl Relay {
             stream_address,
             admission,
             shared,
+            gateway,
         })
     }
 
@@ -100,6 +109,10 @@ impl Relay {
         let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         let (stop, stopping) = watch::channel(false);
         let mut tasks = JoinSet::new();
+        let dispatcher = self
+            .gateway
+            .clone()
+            .map(|gateway| tokio::spawn(gateway.dispatch()));
         tokio::pin!(shutdown);
         loop {
             let (permit, accepted, service) = tokio::select! {
@@ -133,6 +146,13 @@ impl Relay {
         stop.send_replace(true);
         let drained = async { while tasks.join_next().await.is_some() {} };
         let _ = timeout(SHUTDOWN_TIMEOUT, drained).await;
+        tasks.shutdown().await;
+        if let Some(dispatcher) = dispatcher {
+            dispatcher.abort();
+        }
+        if let Some(gateway) = &self.gateway {
+            gateway.shutdown();
+        }
     }
 
     async fn accept(

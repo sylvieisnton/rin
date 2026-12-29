@@ -25,7 +25,9 @@ Delivery modes:
 - Auto (0)
     - The server picks datagram mode if a datagram carrier exists and the negotiated datagram size can fit the MTU, otherwise reliable mode. The choice is fixed for the flow, and packets are never split across modes.
 
-The IP stream is bidirectional. `FIN` closes only the sender's direction while the other direction MAY continue until it also sends `FIN`. `RESET` cancels both directions and releases the lease, as does session close. The lease ends at its expiry or the token's `exp`, whichever comes first, at which point the server sends a `DIAGNOSTIC` and closes the flow.
+The IP stream is bidirectional. `FIN` closes only the sender's direction while the other direction MAY continue until it also sends `FIN`. `RESET` cancels both directions and releases the lease, as does session close. The lease ends at its expiry or the token's `exp`, whichever comes first, at which point the server sends a `DIAGNOSTIC` with `AUTHORIZATION_DENIED` and resets the IP stream with the same code.
+
+The request's `MTU` is 0 or a value allowed by section 10.8. The flow uses the lease's configured MTU, lowered to the requested value when that is nonzero and smaller.
 
 Datagram delivery requires the negotiated `IP` and `IP_DATAGRAM` feature bits, a datagram carrier, and nonzero session datagram limits in both directions. The sender uses the smallest applicable limit: the carrier limit, the peer's session `MAX_DATAGRAM_SIZE`, and the flow's `MAX_DATAGRAM_SIZE` when present. The effective payload size is that limit minus the protected record header and AEAD tag.
 
@@ -108,6 +110,8 @@ Control types:
 | 0x05 | DIAGNOSTIC | `code:varint \| detail:bytes` |
 | 0x06 | GROUP_STATUS | `family:u8 \| group \| status:u8 \| code:varint` |
 
+`SET_MTU`, `CONFIG_UPDATE`, and `GROUP_STATUS` are sent only by the server. A server that receives one MUST reset the IP stream with `INVALID_REQUEST`. `JOIN_GROUP` and `LEAVE_GROUP` are sent only by the client. Either side MAY send `DIAGNOSTIC`.
+
 Control payloads are limited to 1024 bytes, except `CONFIG_UPDATE`, whose TLV sequence is limited to 65536 bytes and whose payload is limited to 65542 bytes. These payload limits include the `0x00` marker, the type byte, and the body, but not the capsule length varint. Status values are 0 joined, 1 left, 2 denied, and 3 error.
 
 `CONFIG_UPDATE` MAY carry a partial configuration, but MUST NOT change the selected delivery mode. Every type present in the update replaces all earlier values of that type. A single optional `CLEAR` TLV removes all values of each listed type; removing an absent type has no effect. The list MUST NOT repeat a type, name a type also present in the update, or name `MTU`, `DELIVERY`, `ADDRESS`, or `CLEAR`. Types neither replaced nor cleared keep their values. `CLEAR` is not retained in the resulting configuration. Before applying the update, the receiver MUST validate that the resulting configuration satisfies section 10.3 and still contains `MTU`, `DELIVERY`, and at least one `ADDRESS`.
@@ -157,6 +161,8 @@ The relay validates every uplink packet before forwarding:
     - Uplink destination MUST fall within an allowed remote prefix, a joined multicast group, or an allowed broadcast address. Downlink source MUST fall within an allowed remote prefix and MUST NOT be a reserved client address.
     - No packet is forwarded between two leases or two client addresses.
 
+By default a lease reaches only public destinations. The relay MUST apply the address classes of section 9.1.1 to every downlink source and to each unicast uplink destination, even when an allowed remote prefix covers it. An operator MAY open exceptions with address or CIDR rules held by the lease, separately from its routes. An exception does not extend the allowed remote prefixes. As uplink destinations, joined multicast groups and allowed broadcast addresses are not subject to this rule. Neither are downlink ICMP and ICMPv6 error messages, so that path MTU discovery works through routers with private addresses, although they still have to satisfy the address checks above. The relay itself MUST NOT be reachable from a tunnel unless an exception covers the address.
+
 These checks apply to every IP fragment using the fields present in that fragment. RIN reassembly happens separately before these checks when a packet was RIN-fragmented. The relay MUST NOT reassemble IP fragments unless it forwards the reassembled packet as the same IP packet, since carrying IP fragments intact is REQUIRED for full Layer 3.
 
 TTL and hop-limit handling belong to the gateway's forwarding path rather than the tunnel. The relay MUST NOT rewrite DSCP, ECN, transport checksums, or IP payloads in transit. If it generates an ICMP error, it acts as a router with a valid source address and rate limiting.
@@ -195,3 +201,7 @@ All configured client addresses across leases are reserved. One lease cannot rea
 | Lease or token expired | Close flow with AUTHORIZATION_DENIED |
 
 Diagnostics are rate limited and never contain packet payloads or secrets.
+
+## 10.11 Gateway host
+
+The operator enables IP forwarding on the relay host. The relay MUST NOT enable it, and MUST refuse to start a gateway when forwarding is disabled for an address family that a lease uses. The relay creates the gateway interface and the routes and filter rules it needs, and MUST remove them when it stops. NAT is chosen per lease by the operator.

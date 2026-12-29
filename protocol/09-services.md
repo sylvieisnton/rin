@@ -128,6 +128,8 @@ The TLV types are:
 
 `GROUP` is repeatable, with at most 256 entries (sections 10.3 and 10.7).
 
+The client MAY append early capsules (section 10.4) without waiting for the response. The server buffers at most 16384 bytes of early data and forwards none of it until the lease is granted.
+
 OK response:
 
 ```text

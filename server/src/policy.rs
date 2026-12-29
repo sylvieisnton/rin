@@ -50,19 +50,40 @@ impl Egress {
 
 pub(crate) struct Access {
     allow: Option<SocketRules>,
+    leases: Vec<String>,
+    expiry: Option<u64>,
 }
 
 impl Access {
     pub(crate) fn new(client: Option<&VerifiedClient>) -> Result<Self, SocketRuleError> {
-        let rules = match client {
-            Some(VerifiedClient::Token { claims, .. }) => claims.allow.as_deref(),
+        let claims = match client {
+            Some(VerifiedClient::Token { claims, .. }) => Some(claims),
             _ => None,
         };
+        let rules = claims.and_then(|claims| claims.allow.as_deref());
         let allow = match rules {
             Some(rules) if !rules.is_empty() => Some(SocketRules::parse(rules)?),
             _ => None,
         };
-        Ok(Self { allow })
+        Ok(Self {
+            allow,
+            leases: claims
+                .and_then(|claims| claims.ip.clone())
+                .unwrap_or_default(),
+            expiry: claims.map(|claims| claims.expiry),
+        })
+    }
+
+    pub(crate) const fn has_leases(&self) -> bool {
+        !self.leases.is_empty()
+    }
+
+    pub(crate) fn allows_lease(&self, name: &str) -> bool {
+        self.leases.iter().any(|lease| lease == name)
+    }
+
+    pub(crate) const fn expiry(&self) -> Option<u64> {
+        self.expiry
     }
 
     pub(crate) fn allows_protocol(&self, protocol: Protocol) -> bool {
@@ -78,7 +99,7 @@ impl Access {
     }
 }
 
-fn is_public(address: IpAddr) -> bool {
+pub(crate) fn is_public(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => is_public_v4(address),
         IpAddr::V6(address) => is_public_v6(address),

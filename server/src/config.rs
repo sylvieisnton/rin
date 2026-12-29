@@ -15,6 +15,7 @@ use serde::Deserialize;
 
 use crate::discovery::DISCOVERY_PATH;
 use crate::error::ServerError;
+use crate::gateway::{GatewayConfig, RawGateway};
 
 pub const MAX_CONFIG_SIZE: usize = 65_536;
 pub const MIN_DISCOVERY_LIFETIME: u64 = 60;
@@ -39,6 +40,7 @@ pub struct Config {
     pub revoked_tokens: Vec<String>,
     pub allowed_destinations: SocketRules,
     pub shaping: ShapingConfig,
+    pub(crate) gateway: Option<GatewayConfig>,
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +75,7 @@ struct RawConfig {
     #[serde(default)]
     allowed_destinations: Vec<String>,
     shaping: Option<RawShaping>,
+    gateway: Option<RawGateway>,
 }
 
 #[derive(Deserialize)]
@@ -186,6 +189,7 @@ impl Config {
             revoked_tokens: raw.revoked_tokens,
             allowed_destinations: parse_destinations(&raw.allowed_destinations)?,
             shaping,
+            gateway: raw.gateway.map(RawGateway::validate).transpose()?,
         })
     }
 }

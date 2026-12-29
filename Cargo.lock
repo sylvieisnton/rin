@@ -1677,6 +1677,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-btls",
+ "tun-rs",
 ]
 
 [[package]]

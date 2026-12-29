@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Rin contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use rin_core::params::{FEATURE_UDP_DELIVERY_MODES, Param, SessionParams};
+use rin_core::params::{
+    FEATURE_IP, FEATURE_IP_MULTICAST, FEATURE_UDP_DELIVERY_MODES, Param, SessionParams,
+};
 use rin_core::{Protocol, Service, ServiceId};
 
 use crate::policy::Access;
@@ -15,7 +17,7 @@ pub(crate) struct Offer {
 }
 
 impl Offer {
-    pub(crate) fn new(access: &Access, peer_features: u64) -> Self {
+    pub(crate) fn new(access: &Access, peer_features: u64, gateway: bool) -> Self {
         let mut services = Vec::new();
         let mut features = 0;
         if access.allows_protocol(Protocol::Tcp) {
@@ -24,6 +26,10 @@ impl Offer {
         if access.allows_protocol(Protocol::Udp) {
             services.push(ServiceId::UDP);
             features |= FEATURE_UDP_DELIVERY_MODES;
+        }
+        if gateway && access.has_leases() && peer_features & FEATURE_IP != 0 {
+            services.push(ServiceId::IP);
+            features |= FEATURE_IP | FEATURE_IP_MULTICAST;
         }
         services.push(ServiceId::CAPABILITIES);
         Self {

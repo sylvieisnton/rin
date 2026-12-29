@@ -3,6 +3,7 @@
 
 mod capabilities;
 mod channel;
+mod ip;
 mod tcp;
 mod udp;
 
@@ -20,7 +21,10 @@ use tokio::sync::Semaphore;
 use tokio::task;
 use tokio::time::timeout;
 
+use crate::gateway::Gateway;
 use crate::policy::{Access, Egress};
+
+use ip::IpCall;
 
 pub(crate) use capabilities::Offer;
 pub(crate) use channel::{Event, Events, Inbound, Input, Outbound};
@@ -65,6 +69,7 @@ pub(crate) struct Context {
     pub(crate) access: Access,
     pub(crate) offer: Offer,
     pub(crate) capabilities: Vec<u8>,
+    pub(crate) gateway: Option<Arc<Gateway>>,
 }
 
 impl Context {
@@ -129,6 +134,7 @@ impl Destination {
 pub(crate) enum Call {
     Tcp(Destination),
     Udp(Destination),
+    Ip(IpCall),
     Capabilities,
 }
 
@@ -180,10 +186,13 @@ fn parse_call(context: &Context, input: &[u8]) -> Result<Option<(Call, usize)>, 
             Err(ServiceError::Truncated) => continue,
             Err(error) => return Err(error.code().unwrap_or(ErrorCode::INVALID_REQUEST)),
             Ok(ServiceRequest::Capabilities(_)) if length == input.len() => Call::Capabilities,
+            Ok(ServiceRequest::Ip(_) | ServiceRequest::Udp(_))
+                if input.len() - length > MAX_EARLY_DATA_SIZE =>
+            {
+                return Err(ErrorCode::INVALID_REQUEST);
+            }
+            Ok(ServiceRequest::Ip(request)) => Call::Ip(IpCall::new(&request)?),
             Ok(ServiceRequest::Udp(request)) => {
-                if input.len() - length > MAX_EARLY_DATA_SIZE {
-                    return Err(ErrorCode::INVALID_REQUEST);
-                }
                 let negotiated = context.offer.features & FEATURE_UDP_DELIVERY_MODES != 0;
                 match request.delivery {
                     DeliveryMode::Auto => {}
@@ -228,6 +237,9 @@ pub(crate) async fn serve(
         }
         Call::Udp(destination) => {
             udp::serve(&context, &destination, flow_id, &mut inbound, &mut outbound).await;
+        }
+        Call::Ip(call) => {
+            ip::serve(&context, &call, flow_id, &mut inbound, &mut outbound).await;
         }
         Call::Capabilities => {}
     }
