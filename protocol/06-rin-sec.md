@@ -268,6 +268,8 @@ nonce = flow_iv XOR pad
 
 After a `KEY_UPDATE`, datagrams from the previous generation are accepted for at most 30 seconds, and older generations are dropped. A sender MUST rekey before `packet_number` reaches 2^31. Unknown flow IDs are dropped silently.
 
+A datagram `flow_id` MUST NOT be reused within a session, even after the flow closes. Reusing an ID could repeat a nonce under the same key or misroute a delayed datagram. Implementations MAY bound the number of flow IDs issued during a session.
+
 ## 6.8 FINISHED, retry, and failure handling
 
 Right after a successful `SERVER_HELLO`, the server sends a `FINISHED` record (type 0x03, sequence 0) whose plaintext is its 32-byte `verify_data`. The client verifies it and sends its own `FINISHED`. Neither side MAY process `APPLICATION` records from the peer before verifying the peer's `FINISHED`, though either side MAY send `APPLICATION` records right after its own `FINISHED`.

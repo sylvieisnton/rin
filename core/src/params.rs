@@ -32,7 +32,7 @@ pub const DEFAULT_IDLE_TIMEOUT_MS: u32 = 30_000;
 pub const DEFAULT_FEATURE_BITS: u64 = 0;
 pub const DEFAULT_PROFILE_SELECTED: u8 = 0;
 
-pub const MIN_MAX_RECORD_SIZE: u32 = 1_024;
+pub const MIN_MAX_RECORD_SIZE: u32 = 1024;
 pub const MAX_MAX_RECORD_SIZE: u32 = 1_048_576;
 pub const MIN_IDLE_TIMEOUT_MS: u32 = 5_000;
 pub const MAX_IDLE_TIMEOUT_MS: u32 = 600_000;
@@ -332,6 +332,17 @@ impl<'a> SessionParams<'a> {
 
     pub fn negotiated_features(&self, peer: &Self) -> u64 {
         self.feature_bits() & peer.feature_bits()
+    }
+
+    #[cfg(feature = "crypto")]
+    pub(crate) fn retain_features(&mut self, offered: u64) {
+        if let Some(Param::FeatureBits(bits)) = self
+            .entries
+            .iter_mut()
+            .find(|param| matches!(param, Param::FeatureBits(_)))
+        {
+            *bits &= offered;
+        }
     }
 
     pub fn server_name(&self) -> Option<&'a str> {

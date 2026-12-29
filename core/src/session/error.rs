@@ -10,7 +10,7 @@ use crate::record::RecordError;
 use crate::secure::SecureError;
 use crate::varint::EncodeError;
 
-use super::SessionState;
+use super::{DatagramError, SessionState};
 
 #[derive(Debug)]
 pub enum SessionError {
@@ -21,6 +21,7 @@ pub enum SessionError {
     RetryNotConfigured,
     VersionMismatch,
     CipherSuiteMismatch,
+    UnofferedFeatures,
     ServerSignature,
     InvalidFinished,
     FrameTooLarge { size: usize, limit: usize },
@@ -35,6 +36,13 @@ pub enum SessionError {
     Frame(FrameError),
     RetryCookie(RetryCookieError),
     Shaping(ShapingError),
+    Datagram(DatagramError),
+}
+
+impl From<DatagramError> for SessionError {
+    fn from(error: DatagramError) -> Self {
+        Self::Datagram(error)
+    }
 }
 
 impl From<RecordError> for SessionError {

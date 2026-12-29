@@ -57,9 +57,10 @@ pub use handshake::{
     AuthMethod, ClientHello, Handshake, HandshakeClose, HandshakeError, Retry, ServerHello,
 };
 pub use ip::{
-    Capsule, CapsuleError, CapsuleReader, ConfigError, Control, ControlError, GroupMemberships,
-    GroupStatus, IpConfig, IpConfigEntry, IpDelivery, IpFlow, IpPrefix, MAX_CONTROL_SIZE,
-    MAX_GROUPS,
+    Capsule, CapsuleError, CapsuleReader, ConfigError, Control, ControlError, DiagnosticLimiter,
+    FragmentError, GroupMemberships, GroupStatus, IpConfig, IpConfigEntry, IpDelivery, IpFlow,
+    IpFragment, IpFragmenter, IpPacket, IpPacketError, IpPrefix, IpReassembler, LeaseError,
+    LeaseExpiry, LeasePolicy, MAX_CONTROL_SIZE, MAX_GROUPS,
 };
 pub use mux::{
     Mux, MuxError, MuxEvent, MuxLimits, Priority, RecvState, Role, SendState, StreamId, StreamState,
@@ -75,8 +76,8 @@ pub use service::{
 };
 #[cfg(feature = "crypto")]
 pub use session::{
-    ClientAuth, ClientConfig, RetrySettings, ServerConfig, Session, SessionError, SessionEvent,
-    SessionState, TransportError,
+    ClientAuth, ClientConfig, DatagramError, RetrySettings, ServerConfig, Session, SessionError,
+    SessionEvent, SessionState, TransportError,
 };
 pub use socket::{
     PortRange, Protocol, SocketRule, SocketRuleError, SocketRules, SocketTarget, Target,

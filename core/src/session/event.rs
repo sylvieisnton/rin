@@ -68,6 +68,10 @@ pub enum SessionEvent {
     KeyUpdate {
         generation: u32,
     },
+    Datagram {
+        flow_id: u64,
+        payload: Vec<u8>,
+    },
     Ignored,
 }
 

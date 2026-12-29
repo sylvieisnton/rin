@@ -142,7 +142,7 @@ impl Default for ShapingConfig {
             padding: PaddingMode::None,
             timing: TimingMode::None,
             max_record_size: 16_384,
-            quantum: 1_024,
+            quantum: 1024,
             max_delay_ms: 0,
             buckets: DEFAULT_BUCKETS.to_vec(),
             shape_model: DEFAULT_SHAPE_MODEL,

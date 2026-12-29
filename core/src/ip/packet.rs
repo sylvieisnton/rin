@@ -8,7 +8,7 @@ use crate::varint::{self, DecodeError, EncodeError};
 use super::config::{put_tagged_address, read_tagged_address};
 use super::{AddressError, ConfigError, IpConfig, IpDelivery, IpGroup, read_u16, valid_mtu};
 
-pub const MAX_CONTROL_SIZE: usize = 1_024;
+pub const MAX_CONTROL_SIZE: usize = 1024;
 const IPV4_MIN_HEADER_SIZE: usize = 20;
 const IPV6_HEADER_SIZE: usize = 40;
 const MAX_VARINT_SIZE: usize = 8;

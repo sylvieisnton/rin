@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use super::ClientAuth;
 use crate::auth::{RetryPolicy, ServerAuthConfig};
 use crate::crypto::retry::issue_retry_cookie;
@@ -146,7 +148,16 @@ impl Session {
         }
 
         let server_eph = x25519_public(&server.server_eph_private);
-        let sh_body = self.queue_server_hello(ErrorCode::NONE, server_eph, &server.params)?;
+        let mut local = SessionParams::parse(&server.params)?;
+        let mut selected = Vec::new();
+        let params = if local.feature_bits() & !peer.feature_bits() != 0 {
+            local.retain_features(peer.feature_bits());
+            local.encode(&mut selected)?;
+            &selected
+        } else {
+            &server.params
+        };
+        let sh_body = self.queue_server_hello(ErrorCode::NONE, server_eph, params)?;
         let shared = x25519_shared(&server.server_eph_private, &client_eph)?;
         let transcript = transcript_hash(&self.ch_body, &sh_body);
         let traffic = derive_traffic_secrets(&transcript, &shared)?;
@@ -158,6 +169,7 @@ impl Session {
         self.sh_body = sh_body;
         self.send_cipher = Some(RecordCipher::new(traffic.s2c)?);
         self.recv_cipher = Some(RecordCipher::new(traffic.c2s)?);
+        self.configure_datagrams(&local, &peer)?;
         let own_finished = verify_data(&traffic.s2c, &transcript)?;
         self.queue_protected(RecordType::FINISHED, &own_finished)?;
         self.state = SessionState::WaitFinished;
@@ -209,6 +221,10 @@ impl Session {
                     return Err(SessionError::CipherSuiteMismatch);
                 }
                 let peer = SessionParams::parse(hello.params)?;
+                let local = SessionParams::parse(&client.params)?;
+                if peer.feature_bits() & !local.feature_bits() != 0 {
+                    return Err(SessionError::UnofferedFeatures);
+                }
                 let peer_limits = peer_mux_limits(&peer);
                 let peer_max_record_size = peer.max_record_size() as usize;
                 let shared = x25519_shared(&client.client_eph_private, &hello.server_eph)?;
@@ -222,6 +238,7 @@ impl Session {
                 self.sh_body = record.body().to_vec();
                 self.send_cipher = Some(RecordCipher::new(traffic.c2s)?);
                 self.recv_cipher = Some(RecordCipher::new(traffic.s2c)?);
+                self.configure_datagrams(&local, &peer)?;
                 self.state = SessionState::WaitFinished;
                 Ok(())
             }
@@ -297,7 +314,20 @@ impl Session {
                         .receive_frame(frame)
                         .map(SessionEvent::from_mux)?;
                     match &event {
-                        SessionEvent::ConnectionClose { .. } => self.state = SessionState::Closed,
+                        SessionEvent::ConnectionClose { .. } => {
+                            self.datagrams = None;
+                            self.state = SessionState::Closed;
+                        }
+                        SessionEvent::StreamReset { stream_id, .. } => {
+                            self.retire_datagram_stream(*stream_id);
+                        }
+                        SessionEvent::StreamData {
+                            stream_id,
+                            fin: true,
+                            ..
+                        } => {
+                            self.retire_finished_datagram_stream(*stream_id);
+                        }
                         SessionEvent::GoAway { .. } if self.state == SessionState::Established => {
                             self.state = SessionState::Draining;
                         }
@@ -309,6 +339,9 @@ impl Session {
             }
             OpenedRecord::Payload { ty, .. } => Err(SessionError::UnexpectedRecordType(ty.to_u8())),
             OpenedRecord::KeyUpdate { generation } => {
+                if let Some(datagrams) = &mut self.datagrams {
+                    datagrams.advance_receive(Instant::now())?;
+                }
                 events.push(SessionEvent::KeyUpdate { generation });
                 Ok(())
             }

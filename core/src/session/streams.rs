@@ -37,6 +37,7 @@ impl Session {
                     fin: true,
                     payload: &[],
                 })?;
+                self.retire_finished_datagram_stream(stream_id);
             }
             return Ok(());
         }
@@ -58,6 +59,9 @@ impl Session {
             })?;
             payload = &payload[take..];
         }
+        if fin {
+            self.retire_finished_datagram_stream(stream_id);
+        }
         Ok(())
     }
 
@@ -67,6 +71,7 @@ impl Session {
         code: ErrorCode,
     ) -> Result<(), SessionError> {
         let final_size = self.mux_mut()?.reset_stream(stream_id)?;
+        self.retire_datagram_stream(stream_id);
         self.queue_frame(Frame::ResetStream {
             stream_id: stream_id.value(),
             code,
@@ -138,13 +143,24 @@ impl Session {
     }
 
     pub fn key_update(&mut self) -> Result<u32, SessionError> {
+        if !self.is_established() {
+            return Err(SessionError::WrongState { state: self.state });
+        }
         self.flush_frames()?;
+        let next_epoch = self
+            .datagrams
+            .as_ref()
+            .map(super::Datagrams::next_send)
+            .transpose()?;
         let cipher = self
             .send_cipher
             .as_mut()
             .ok_or(SessionError::WrongState { state: self.state })?;
         let mut record = Vec::new();
         let generation = cipher.encrypt_key_update(&mut record)?;
+        if let (Some(datagrams), Some(epoch)) = (&mut self.datagrams, next_epoch) {
+            datagrams.advance_send(epoch);
+        }
         self.outbound.push_back(record);
         Ok(generation)
     }
@@ -169,6 +185,7 @@ impl Session {
             return Ok(());
         }
         self.queue_frame(Frame::ConnectionClose { code, reason })?;
+        self.datagrams = None;
         self.state = SessionState::Closing;
         Ok(())
     }

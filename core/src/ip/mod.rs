@@ -1,12 +1,20 @@
 mod config;
+mod fragment;
 mod group;
+mod lease;
 mod packet;
+mod validate;
 
 pub use config::{ConfigError, IpConfig, IpConfigEntry, IpPrefix};
+#[cfg(feature = "crypto")]
+pub(crate) use fragment::MAX_IP_DATAGRAM_PAYLOAD;
+pub use fragment::{FragmentError, IpFragment, IpFragmenter, IpReassembler};
 pub use group::{GroupMemberships, IpGroup, MAX_GROUPS};
+pub use lease::{DiagnosticLimiter, LeaseError, LeaseExpiry, LeasePolicy};
 pub use packet::{
     Capsule, CapsuleError, CapsuleReader, Control, ControlError, GroupStatus, MAX_CONTROL_SIZE,
 };
+pub use validate::{IpPacket, IpPacketError};
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 

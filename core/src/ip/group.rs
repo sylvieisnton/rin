@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::net::IpAddr;
 
 use crate::codec::Reader;
@@ -101,28 +101,58 @@ fn is_multicast(family: IpFamily, address: &[u8]) -> bool {
 
 #[derive(Debug, Clone, Default)]
 pub struct GroupMemberships {
-    groups: HashSet<IpAddr>,
+    groups: HashMap<IpAddr, Membership>,
+}
+
+#[derive(Debug, Clone)]
+struct Membership {
+    filter: GroupFilter,
+    sources: Vec<IpAddr>,
 }
 
 impl GroupMemberships {
     pub fn join(&mut self, group: IpAddr) -> Result<bool, ServiceError> {
-        if !group.is_multicast() {
+        self.join_filtered(group, GroupFilter::Any, Vec::new())
+    }
+
+    pub fn join_filtered(
+        &mut self,
+        group: IpAddr,
+        filter: GroupFilter,
+        sources: Vec<IpAddr>,
+    ) -> Result<bool, ServiceError> {
+        if !group.is_multicast()
+            || sources
+                .iter()
+                .any(|source| source.is_ipv4() != group.is_ipv4())
+        {
             return Err(ServiceError::InvalidGroup);
         }
-        if self.groups.contains(&group) {
+        if self.groups.contains_key(&group) {
             return Ok(false);
         }
         if self.groups.len() == MAX_GROUPS {
             return Err(ServiceError::TooManyIpGroups);
         }
-        Ok(self.groups.insert(group))
+        self.groups.insert(group, Membership { filter, sources });
+        Ok(true)
     }
 
     pub fn leave(&mut self, group: IpAddr) -> bool {
-        self.groups.remove(&group)
+        self.groups.remove(&group).is_some()
     }
 
     pub fn contains(&self, group: IpAddr) -> bool {
-        self.groups.contains(&group)
+        self.groups.contains_key(&group)
+    }
+
+    pub fn permits_source(&self, group: IpAddr, source: IpAddr) -> bool {
+        self.groups
+            .get(&group)
+            .is_some_and(|membership| match membership.filter {
+                GroupFilter::Any => true,
+                GroupFilter::Include => membership.sources.contains(&source),
+                GroupFilter::Exclude => !membership.sources.contains(&source),
+            })
     }
 }

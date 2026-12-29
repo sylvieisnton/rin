@@ -38,6 +38,23 @@ pub struct IpPrefix {
 }
 
 impl IpPrefix {
+    pub fn contains(self, address: IpAddr) -> bool {
+        if self.prefix_len == 0 {
+            return address.is_ipv4() == self.address.is_ipv4();
+        }
+        match (self.address, address) {
+            (IpAddr::V4(base), IpAddr::V4(address)) if self.prefix_len <= 32 => {
+                let shift = 32 - self.prefix_len;
+                u32::from(base) >> shift == u32::from(address) >> shift
+            }
+            (IpAddr::V6(base), IpAddr::V6(address)) if self.prefix_len <= 128 => {
+                let shift = 128 - self.prefix_len;
+                u128::from(base) >> shift == u128::from(address) >> shift
+            }
+            _ => false,
+        }
+    }
+
     fn parse(reader: &mut Reader<'_>) -> Result<Self, ConfigError> {
         let family = read_family(reader)?;
         let prefix_len = reader.read_u8()?;

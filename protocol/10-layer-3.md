@@ -27,6 +27,8 @@ Delivery modes:
 
 The IP stream is bidirectional. `FIN` closes only the sender's direction while the other direction MAY continue until it also sends `FIN`. `RESET` cancels both directions and releases the lease, as does session close. The lease ends at its expiry or the token's `exp`, whichever comes first, at which point the server sends a `DIAGNOSTIC` and closes the flow.
 
+Datagram delivery requires the negotiated `IP` and `IP_DATAGRAM` feature bits, a datagram carrier, and nonzero session datagram limits in both directions. The sender uses the smallest applicable limit: the carrier limit, the peer's session `MAX_DATAGRAM_SIZE`, and the flow's `MAX_DATAGRAM_SIZE` when present. The effective payload size is that limit minus the protected record header and AEAD tag.
+
 ## 10.3 Configuration TLVs
 
 The OK response's `config` is a TLV sequence:
@@ -131,7 +133,7 @@ A sender fragments a packet when it does not fit in the effective datagram paylo
 - No overlapping fragment bytes disagree.
 - The completed packet is a valid IP packet.
 
-Reassembly is capped at 64 concurrent packets and 1 MiB per flow, with a 5-second timeout from the first fragment. Identical duplicate fragments are ignored, while conflicting duplicates discard the entire packet. Completed packet IDs are remembered for at least the timeout to reject late fragments. Reassembly failure discards the packet, and a persistent stream of conflicting fragments MAY reset the flow with `REASSEMBLY_FAILED`.
+Reassembly is capped at 64 concurrent packets and 1 MiB per flow, with a 5-second timeout from the first fragment. Identical duplicate fragments are ignored, while conflicting duplicates discard the entire packet. Completed packet IDs are remembered for at least 5 seconds after completion to reject late fragments. Implementations MAY bound the number of remembered IDs by rejecting new reassemblies rather than forgetting IDs early. Reassembly failure discards the packet, and a persistent stream of conflicting fragments MAY reset the flow with `REASSEMBLY_FAILED`.
 
 Sending a complete packet larger than the negotiated maximum datagram size is a sender error. The receiver drops it and MAY send a `DIAGNOSTIC`.
 

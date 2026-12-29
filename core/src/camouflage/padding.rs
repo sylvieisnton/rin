@@ -277,7 +277,7 @@ fn push_padding_frame(plaintext: &mut Vec<u8>, body_len: usize) -> Result<(), Sh
 }
 
 pub(crate) fn validate_max_record_size(size: u32) -> Result<(), ShapingError> {
-    if (1_024..=1_048_576).contains(&size) {
+    if (1024..=1_048_576).contains(&size) {
         Ok(())
     } else {
         Err(ShapingError::InvalidMaxRecordSize { size })

@@ -10,7 +10,10 @@ use crate::record::{RecordType, records};
 use crate::secure::RecordCipher;
 use crate::varint;
 
+use self::datagram::Datagrams;
+
 mod config;
+mod datagram;
 mod error;
 mod event;
 mod handshake;
@@ -18,6 +21,7 @@ mod streams;
 mod transport;
 
 pub use self::config::{ClientAuth, ClientConfig, RetrySettings, ServerConfig};
+pub use self::datagram::DatagramError;
 pub use self::error::SessionError;
 pub use self::event::SessionEvent;
 pub use self::transport::TransportError;
@@ -46,6 +50,7 @@ pub struct Session {
     traffic: Option<TrafficSecrets>,
     send_cipher: Option<RecordCipher>,
     recv_cipher: Option<RecordCipher>,
+    datagrams: Option<Datagrams>,
     mux: Option<Mux>,
     outbound: VecDeque<Vec<u8>>,
     pending_frames: VecDeque<Vec<u8>>,
@@ -73,6 +78,7 @@ impl Session {
             traffic: None,
             send_cipher: None,
             recv_cipher: None,
+            datagrams: None,
             mux: None,
             outbound: VecDeque::new(),
             pending_frames: VecDeque::new(),
@@ -102,6 +108,7 @@ impl Session {
             traffic: None,
             send_cipher: None,
             recv_cipher: None,
+            datagrams: None,
             mux: None,
             outbound: VecDeque::new(),
             pending_frames: VecDeque::new(),
@@ -216,7 +223,15 @@ impl Session {
 
     pub fn poll_transmit(&mut self) -> Result<Option<Vec<u8>>, SessionError> {
         self.flush_frames()?;
+        if let Some(datagrams) = &mut self.datagrams {
+            datagrams.expire_previous(Instant::now());
+        }
         if let Some(record) = self.outbound.pop_front() {
+            if record.first() == Some(&RecordType::KEY_UPDATE.to_u8())
+                && let Some(datagrams) = &mut self.datagrams
+            {
+                datagrams.note_transmitted_update();
+            }
             self.touch();
             if let Some(send_shaper) = self.shaper.as_mut() {
                 send_shaper.note_sent();
