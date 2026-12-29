@@ -184,9 +184,13 @@ impl UdpAdapter {
                     }
                 }
                 Some(flow) = flows.join_next() => ended_flow(flow)?,
+                () = self.session.draining() => break,
                 () = self.session.ended() => return Err(ClientError::SessionClosed),
             }
         }
+        flows.shutdown().await;
+        self.session.ended().await;
+        Err(ClientError::Draining)
     }
 }
 

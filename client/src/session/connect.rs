@@ -13,7 +13,7 @@ use rin_core::params::{
 use rin_core::service::ServiceId;
 use rin_core::{
     ClientAuth, ClientConfig, ErrorCode, MuxLimits, PaddingMode, ProfilePolicy, Session,
-    SessionEvent,
+    SessionEvent, TimingMode,
 };
 use tokio::sync::mpsc;
 
@@ -138,6 +138,7 @@ pub async fn connect(
         session.close(ErrorCode::UNSUPPORTED, &[])?;
         flush(&mut session, &sender).await?;
         sender.close(None).await?;
+        receiver.drain().await;
         return Err(match missing_service {
             Some(service) => ClientError::MissingService { service },
             None => ClientError::MissingFeature {
@@ -150,6 +151,13 @@ pub async fn connect(
         .profile
         .as_ref()
         .map_or(0, |profile| profile.shaping.cover_interval_ms);
+    let added_latency = config
+        .profile
+        .as_ref()
+        .filter(|profile| profile.shaping.timing != TimingMode::None)
+        .map_or(Duration::ZERO, |profile| {
+            Duration::from_millis(u64::from(profile.shaping.max_delay_ms))
+        });
     let (commands, queue) = mpsc::unbounded_channel();
     let (outgoing, outgoing_queue) = mpsc::channel(DATAGRAM_QUEUE_DEPTH);
     let has_datagrams = datagrams.is_some() && max_datagram_size != 0;
@@ -175,6 +183,7 @@ pub async fn connect(
         draining,
         outgoing,
         has_datagrams,
+        added_latency,
     })
 }
 

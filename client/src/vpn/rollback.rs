@@ -70,6 +70,13 @@ impl Journal {
         self.undo.contains(undo)
     }
 
+    pub fn revert(&mut self, undo: &HostCommand) -> Result<(), ClientError> {
+        let Some(position) = self.undo.iter().position(|recorded| recorded == undo) else {
+            return Ok(());
+        };
+        self.undo.remove(position).run()
+    }
+
     pub fn rollback(&mut self) {
         while let Some(undo) = self.undo.pop() {
             if let Err(error) = undo.run() {

@@ -11,8 +11,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use rin_client::{
-    ClientError, Config, Destination, Requirements, TcpAdapter, TlsClient, UdpAdapter, connect,
-    default_interface, load_credentials, resolve_trust, run_tunnel,
+    ClientError, Config, Destination, Requirements, SessionHandle, TcpAdapter, TlsClient,
+    UdpAdapter, connect, default_interface, load_credentials, resolve_trust, run_tunnel,
 };
 use rin_core::params::{FEATURE_IP, FEATURE_IP_MULTICAST};
 use rin_core::service::ServiceId;
@@ -107,6 +107,7 @@ fn probe(path: &Path) -> Result<(), ClientError> {
         let session = connect(&config, &trust, &tls, &Requirements::default()).await?;
         println!("session established");
         println!("features: {:#06x}", session.features());
+        report_latency(&session);
         session.close().await
     })
 }
@@ -131,16 +132,7 @@ fn tunnel(path: &Path) -> Result<(), ClientError> {
         .build()
         .map_err(ClientError::Runtime)?;
     runtime.block_on(async {
-        let mut interrupt = signal(SignalKind::interrupt()).map_err(ClientError::Signal)?;
-        let mut terminate = signal(SignalKind::terminate()).map_err(ClientError::Signal)?;
-        let mut hangup = signal(SignalKind::hangup()).map_err(ClientError::Signal)?;
-        let shutdown = async {
-            tokio::select! {
-                _ = interrupt.recv() => {}
-                _ = terminate.recv() => {}
-                _ = hangup.recv() => {}
-            }
-        };
+        let shutdown = shutdown_signal()?;
         tokio::pin!(shutdown);
 
         let establish = async {
@@ -161,6 +153,7 @@ fn tunnel(path: &Path) -> Result<(), ClientError> {
             established = establish => established?,
             () = &mut shutdown => return Ok(()),
         };
+        report_latency(&session);
         let tunnelled = run_tunnel(&session, &vpn, &relay_addresses, shutdown).await;
         let closed = session.close().await;
         tunnelled.and(closed)
@@ -199,24 +192,65 @@ fn passthrough(
         .build()
         .map_err(ClientError::Runtime)?;
     runtime.block_on(async {
-        let trust = resolve_trust(&config, &tls).await?;
-        let session = Arc::new(connect(&config, &trust, &tls, &requirements).await?);
-        if service == ServiceId::TCP {
-            let adapter = TcpAdapter::bind(session, listen, destination).await?;
-            println!(
-                "forwarding tcp {} through the relay via {interface}",
-                adapter.local_addr()?
-            );
-            adapter.serve().await
-        } else {
-            let adapter = UdpAdapter::bind(session, listen, destination).await?;
-            println!(
-                "forwarding udp {} through the relay via {interface}",
-                adapter.local_addr()?
-            );
-            adapter.serve().await
+        let shutdown = shutdown_signal()?;
+        tokio::pin!(shutdown);
+        let establish = async {
+            let trust = resolve_trust(&config, &tls).await?;
+            connect(&config, &trust, &tls, &requirements).await
+        };
+        let session = tokio::select! {
+            established = establish => Arc::new(established?),
+            () = &mut shutdown => return Ok(()),
+        };
+        report_latency(&session);
+        let forwarding = async {
+            if service == ServiceId::TCP {
+                let adapter = TcpAdapter::bind(session.clone(), listen, destination).await?;
+                println!(
+                    "forwarding tcp {} through the relay via {interface}",
+                    adapter.local_addr()?
+                );
+                adapter.serve().await
+            } else {
+                let adapter = UdpAdapter::bind(session.clone(), listen, destination).await?;
+                println!(
+                    "forwarding udp {} through the relay via {interface}",
+                    adapter.local_addr()?
+                );
+                adapter.serve().await
+            }
+        };
+        tokio::select! {
+            forwarded = forwarding => forwarded,
+            () = &mut shutdown => {
+                session.shutdown().await;
+                Ok(())
+            }
         }
     })
+}
+
+fn shutdown_signal() -> Result<impl Future<Output = ()>, ClientError> {
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(ClientError::Signal)?;
+    let mut terminate = signal(SignalKind::terminate()).map_err(ClientError::Signal)?;
+    let mut hangup = signal(SignalKind::hangup()).map_err(ClientError::Signal)?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+            _ = hangup.recv() => {}
+        }
+    })
+}
+
+fn report_latency(session: &SessionHandle) {
+    let added = session.added_latency();
+    if !added.is_zero() {
+        println!(
+            "traffic shaping adds up to {} ms of latency per record",
+            added.as_millis()
+        );
+    }
 }
 
 fn parse_destination(destination: &str) -> Result<Destination, ClientError> {

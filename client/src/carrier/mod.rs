@@ -135,6 +135,13 @@ impl CarrierReceiver {
         }
     }
 
+    pub(crate) async fn drain(&mut self) {
+        if let Source::Http2(receiver) = &mut self.source {
+            let ended = async { while let Ok(Some(_)) = receiver.receive().await {} };
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, ended).await;
+        }
+    }
+
     pub fn set_limits(&mut self, limits: RecordLimits) {
         match &mut self.source {
             Source::Stream(receiver) => receiver.set_limits(limits),

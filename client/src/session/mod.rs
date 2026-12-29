@@ -7,6 +7,8 @@ mod datagram;
 mod driver;
 mod stream;
 
+use std::time::Duration;
+
 use rin_core::StreamId;
 use rin_core::service::ServiceId;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -31,6 +33,7 @@ pub struct SessionHandle {
     draining: watch::Receiver<bool>,
     outgoing: mpsc::Sender<Outgoing>,
     has_datagrams: bool,
+    added_latency: Duration,
 }
 
 impl SessionHandle {
@@ -44,6 +47,10 @@ impl SessionHandle {
 
     pub const fn has_datagrams(&self) -> bool {
         self.has_datagrams
+    }
+
+    pub const fn added_latency(&self) -> Duration {
+        self.added_latency
     }
 
     pub(crate) async fn register_datagrams(
@@ -90,6 +97,11 @@ impl SessionHandle {
             .send(Command::Open { service, reply })
             .map_err(|_| ClientError::SessionClosed)?;
         opened.await.map_err(|_| ClientError::SessionClosed)?
+    }
+
+    pub async fn shutdown(&self) {
+        let _ = self.commands.send(Command::Close);
+        self.ended().await;
     }
 
     pub async fn close(self) -> Result<(), ClientError> {

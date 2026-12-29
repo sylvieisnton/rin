@@ -115,11 +115,9 @@ impl Lease {
                 code,
             } => match status {
                 GroupStatus::Joined => self.joined(group)?,
-                GroupStatus::Left => {
-                    self.groups.leave(group);
-                }
+                GroupStatus::Left => self.left(group)?,
                 GroupStatus::Denied | GroupStatus::Error => {
-                    self.groups.leave(group);
+                    self.left(group)?;
                     let code = ErrorCode::from_wire(code);
                     eprintln!("rin: relay refused group {group} with code {code}");
                 }
@@ -137,11 +135,16 @@ impl Lease {
     }
 
     fn joined(&mut self, group: IpAddr) -> Result<(), ClientError> {
-        if !self.has_family(group) {
+        if !self.has_family(group) || !self.host.authorises_group(group) {
             return Ok(());
         }
         self.groups.join(group)?;
         self.host.route_group(group)
+    }
+
+    fn left(&mut self, group: IpAddr) -> Result<(), ClientError> {
+        self.groups.leave(group);
+        self.host.unroute_group(group)
     }
 
     fn update(&mut self, update: &[u8]) -> Result<(), ClientError> {
@@ -172,9 +175,9 @@ impl Lease {
             }
         }
         self.config = config;
-        for group in &self.configured_groups {
-            if !accepted.contains(group) {
-                self.groups.leave(*group);
+        for group in std::mem::take(&mut self.configured_groups) {
+            if !accepted.contains(&group) || !self.has_family(group) {
+                self.left(group)?;
             }
         }
         for group in &accepted {

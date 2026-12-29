@@ -21,7 +21,7 @@ pub fn apply_resolvers(journal: &mut Journal, resolvers: &[IpAddr]) -> Result<()
                 .into_iter()
                 .chain(servers),
         ),
-        Some(HostCommand::new("resolvectl", ["revert", TUNNEL_NAME])),
+        Some(revert_command()),
     )?;
     journal.apply(
         HostCommand::new("resolvectl", ["domain", TUNNEL_NAME, ALL_DOMAINS]),
@@ -31,6 +31,14 @@ pub fn apply_resolvers(journal: &mut Journal, resolvers: &[IpAddr]) -> Result<()
         HostCommand::new("resolvectl", ["default-route", TUNNEL_NAME, "yes"]),
         None,
     )
+}
+
+pub fn revert_resolvers(journal: &mut Journal) -> Result<(), ClientError> {
+    journal.revert(&revert_command())
+}
+
+fn revert_command() -> HostCommand {
+    HostCommand::new("resolvectl", ["revert", TUNNEL_NAME])
 }
 
 pub async fn resolve_domains(domains: &[String]) -> Vec<IpAddr> {

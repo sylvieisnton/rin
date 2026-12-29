@@ -288,6 +288,7 @@ impl Driver {
         let Self {
             mut session,
             sender,
+            mut receiver,
             ..
         } = self;
         let mut result = ending.result;
@@ -306,6 +307,7 @@ impl Driver {
             result = result.and(flushed);
         }
         let closed = sender.close(ending.framing_error).await;
+        receiver.drain().await;
         match result {
             Err(ClientError::CarrierClosed) => closed.and(Err(ClientError::CarrierClosed)),
             result => result,
@@ -365,6 +367,11 @@ impl Driver {
                     }
                     stream.schedule_reset(code);
                     self.settle(stream_id)?;
+                } else {
+                    match self.session.reset_stream(stream_id, code) {
+                        Ok(()) | Err(SessionError::Mux(MuxError::StreamState { .. })) => {}
+                        Err(error) => return Err(error),
+                    }
                 }
             }
             SessionEvent::Ping { nonce, ack: false } => self.pong = Some(nonce),

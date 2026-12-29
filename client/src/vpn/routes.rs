@@ -15,8 +15,8 @@ use crate::vpn::tun::TUNNEL_NAME;
 const TUNNEL_TABLE: &str = "21065";
 const EXCLUSION_PRIORITY: &str = "21000";
 const RESOLVER_PRIORITY: &str = "21001";
-const LOCAL_PRIORITY: &str = "21002";
-const TUNNEL_PRIORITY: &str = "21003";
+const TUNNEL_PRIORITY_BASE: u32 = 21002;
+const LONGEST_PREFIX: u8 = 128;
 const BLACKHOLE_ROUTE: u8 = 0x02;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,20 +120,72 @@ const fn family(address: IpAddr) -> &'static str {
     }
 }
 
+fn rule_command(family: &str, action: &str, rule: &[&str]) -> HostCommand {
+    HostCommand::new(
+        "ip",
+        [family, "rule", action]
+            .into_iter()
+            .chain(rule.iter().copied()),
+    )
+}
+
 fn add_rule(journal: &mut Journal, family: &str, rule: &[&str]) -> Result<(), ClientError> {
-    let command = |action| {
-        HostCommand::new(
-            "ip",
-            [family, "rule", action]
-                .into_iter()
-                .chain(rule.iter().copied()),
-        )
-    };
-    if journal.contains(&command("del")) {
+    let delete = rule_command(family, "del", rule);
+    if journal.contains(&delete) {
         return Ok(());
     }
-    let _ = command("del").run();
-    journal.apply(command("add"), Some(command("del")))
+    let _ = delete.run();
+    journal.apply(rule_command(family, "add", rule), Some(delete))
+}
+
+fn remove_rule(journal: &mut Journal, family: &str, rule: &[&str]) -> Result<(), ClientError> {
+    journal.revert(&rule_command(family, "del", rule))
+}
+
+struct TunnelRules {
+    family: &'static str,
+    destination: String,
+    suppressed: String,
+    host_priority: String,
+    tunnel_priority: String,
+}
+
+impl TunnelRules {
+    fn new(prefix: IpPrefix) -> Self {
+        let priority =
+            TUNNEL_PRIORITY_BASE + u32::from(LONGEST_PREFIX.saturating_sub(prefix.prefix_len)) * 2;
+        Self {
+            family: family(prefix.address),
+            destination: format!("{}/{}", prefix.address, prefix.prefix_len),
+            suppressed: prefix.prefix_len.to_string(),
+            host_priority: priority.to_string(),
+            tunnel_priority: (priority + 1).to_string(),
+        }
+    }
+
+    fn host(&self) -> [&str; 8] {
+        [
+            "to",
+            &self.destination,
+            "priority",
+            &self.host_priority,
+            "lookup",
+            "main",
+            "suppress_prefixlength",
+            &self.suppressed,
+        ]
+    }
+
+    fn tunnel(&self) -> [&str; 6] {
+        [
+            "to",
+            &self.destination,
+            "priority",
+            &self.tunnel_priority,
+            "lookup",
+            TUNNEL_TABLE,
+        ]
+    }
 }
 
 #[derive(Debug, Default)]
@@ -157,30 +209,29 @@ impl Routes {
             .any(|route| route.destination.address.is_ipv6());
         for route in routes {
             add_route(journal, route.destination, route.metric)?;
-        }
-        for (family, routed) in [("-4", self.ipv4), ("-6", self.ipv6)] {
-            if !routed {
-                continue;
-            }
-            add_rule(
-                journal,
-                family,
-                &[
-                    "priority",
-                    LOCAL_PRIORITY,
-                    "lookup",
-                    "main",
-                    "suppress_prefixlength",
-                    "0",
-                ],
-            )?;
-            add_rule(
-                journal,
-                family,
-                &["priority", TUNNEL_PRIORITY, "lookup", TUNNEL_TABLE],
-            )?;
+            let rules = TunnelRules::new(route.destination);
+            add_rule(journal, rules.family, &rules.host())?;
+            add_rule(journal, rules.family, &rules.tunnel())?;
         }
         Ok(())
+    }
+
+    pub fn uninstall(
+        &mut self,
+        journal: &mut Journal,
+        route: TunnelRoute,
+        remaining: &[TunnelRoute],
+    ) -> Result<(), ClientError> {
+        delete_route(route)?;
+        if remaining
+            .iter()
+            .any(|other| other.destination == route.destination)
+        {
+            return Ok(());
+        }
+        let rules = TunnelRules::new(route.destination);
+        remove_rule(journal, rules.family, &rules.host())?;
+        remove_rule(journal, rules.family, &rules.tunnel())
     }
 
     pub const fn carries(&self, address: IpAddr) -> bool {
@@ -216,19 +267,38 @@ impl Routes {
         let prefix = host_prefix(address);
         add_route(journal, prefix, 0)?;
         let destination = format!("{}/{}", prefix.address, prefix.prefix_len);
-        add_rule(
-            journal,
-            family(address),
-            &[
-                "to",
-                &destination,
-                "priority",
-                RESOLVER_PRIORITY,
-                "lookup",
-                TUNNEL_TABLE,
-            ],
-        )
+        add_rule(journal, family(address), &pin_rule(&destination))
     }
+
+    pub fn unpin(
+        &self,
+        journal: &mut Journal,
+        address: IpAddr,
+        remaining: &[TunnelRoute],
+    ) -> Result<(), ClientError> {
+        let prefix = host_prefix(address);
+        let destination = format!("{}/{}", prefix.address, prefix.prefix_len);
+        remove_rule(journal, family(address), &pin_rule(&destination))?;
+        let pinned = TunnelRoute {
+            destination: prefix,
+            metric: 0,
+        };
+        if remaining.contains(&pinned) {
+            return Ok(());
+        }
+        delete_route(pinned)
+    }
+}
+
+fn pin_rule(destination: &str) -> [&str; 6] {
+    [
+        "to",
+        destination,
+        "priority",
+        RESOLVER_PRIORITY,
+        "lookup",
+        TUNNEL_TABLE,
+    ]
 }
 
 fn add_route(journal: &mut Journal, destination: IpPrefix, metric: u16) -> Result<(), ClientError> {
@@ -254,7 +324,7 @@ fn add_route(journal: &mut Journal, destination: IpPrefix, metric: u16) -> Resul
     )
 }
 
-pub fn delete_route(route: TunnelRoute) -> Result<(), ClientError> {
+fn delete_route(route: TunnelRoute) -> Result<(), ClientError> {
     let destination = route.destination;
     let prefix = format!("{}/{}", destination.address, destination.prefix_len);
     let metric = route.metric.to_string();
