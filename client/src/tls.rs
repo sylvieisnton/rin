@@ -3,14 +3,15 @@
 // Additional terms under Section 7: see COPYRIGHT.md.
 
 use std::io::{self, Write};
-use std::path::Path;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
 use brotli_decompressor::Decompressor;
 use btls::ssl::{
     CertificateCompressionAlgorithm, CertificateCompressor, SslConnector, SslMethod, SslVersion,
 };
-use tokio::net::{TcpSocket, TcpStream, lookup_host};
+use tokio::net::{TcpSocket, TcpStream, UdpSocket, lookup_host};
 use tokio_btls::SslStream;
 
 use crate::browser::{CIPHER_LIST, CURVES_LIST, SIGNATURE_ALGORITHMS};
@@ -57,6 +58,7 @@ impl CertificateCompressor for Brotli {
 pub struct TlsClient {
     connector: SslConnector,
     interface: Option<String>,
+    ca_file: Option<PathBuf>,
 }
 
 impl TlsClient {
@@ -78,11 +80,20 @@ impl TlsClient {
         Ok(Self {
             connector: builder.build(),
             interface: None,
+            ca_file: ca_file.map(Path::to_owned),
         })
     }
 
     pub fn bind_interface(&mut self, interface: String) {
         self.interface = Some(interface);
+    }
+
+    pub(crate) fn interface(&self) -> Option<&str> {
+        self.interface.as_deref()
+    }
+
+    pub(crate) fn ca_file(&self) -> Option<&Path> {
+        self.ca_file.as_deref()
     }
 
     pub async fn connect(
@@ -117,6 +128,27 @@ pub async fn connect_plaintext(endpoint: &Endpoint) -> Result<TcpStream, ClientE
         return Err(ClientError::PlaintextNotLoopback);
     }
     connect_tcp(endpoint.host(), endpoint.port(), None).await
+}
+
+pub(crate) fn bind_udp(
+    remote: SocketAddr,
+    local: Option<IpAddr>,
+    interface: Option<&str>,
+) -> io::Result<UdpSocket> {
+    let unspecified = if remote.is_ipv4() {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    } else {
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+    };
+    let socket = std::net::UdpSocket::bind((local.unwrap_or(unspecified), 0))?;
+    socket.set_nonblocking(true)?;
+    let socket = UdpSocket::from_std(socket)?;
+    if let Some(interface) = interface
+        && !remote.ip().is_loopback()
+    {
+        socket.bind_device(Some(interface.as_bytes()))?;
+    }
+    Ok(socket)
 }
 
 async fn connect_tcp(

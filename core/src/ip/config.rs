@@ -354,16 +354,19 @@ impl<'a> IpConfig<'a> {
     }
 
     pub fn reliable_mtu(self) -> Result<u16, ConfigError> {
-        let mtu = self.mtu.ok_or(ConfigError::Missing { ty: MTU })?;
-        match self.delivery {
-            Some(IpDelivery::Reliable) => {}
-            Some(delivery) => return Err(ConfigError::InvalidDelivery(delivery.to_u8())),
-            None => return Err(ConfigError::Missing { ty: DELIVERY }),
+        match self.flow_parameters()? {
+            (mtu, IpDelivery::Reliable) => Ok(mtu),
+            (_, delivery) => Err(ConfigError::InvalidDelivery(delivery.to_u8())),
         }
+    }
+
+    pub fn flow_parameters(self) -> Result<(u16, IpDelivery), ConfigError> {
+        let mtu = self.mtu.ok_or(ConfigError::Missing { ty: MTU })?;
+        let delivery = self.delivery.ok_or(ConfigError::Missing { ty: DELIVERY })?;
         if !self.has_address {
             return Err(ConfigError::Missing { ty: ADDRESS });
         }
-        Ok(mtu)
+        Ok((mtu, delivery))
     }
 
     pub fn entries(self) -> impl Iterator<Item = Result<IpConfigEntry<'a>, ConfigError>> + 'a {

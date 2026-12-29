@@ -11,6 +11,16 @@ third-party material; preserve all required notices; and check the obligations
 for distribution, including any source or attribution requirements. Add verified
 notices to the release package as appropriate.
 
+## Vendored source
+
+| Path | Origin | License |
+|---|---|---|
+| `third_party/quiche` | `svipall-quic` 2.11.0 from crates.io (https://github.com/illien-dev/svipall), a patched copy of Cloudflare `quiche` 0.24.9 | BSD-2-Clause, text in `third_party/quiche/COPYING` |
+
+The origin and the Rin changes are recorded in `third_party/quiche/UPSTREAM.md`
+and `third_party/quiche/PATCHES.md`. Binary distributions must reproduce the
+license text in `COPYING`.
+
 This draft is not a completed third-party audit or a list of dependency
 licenses. Do not claim that all dependencies are owned by the project or
 licensed under Rin's terms.

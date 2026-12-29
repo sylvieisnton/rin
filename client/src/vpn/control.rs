@@ -8,9 +8,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rin_core::varint;
 use rin_core::{
-    Control, DiagnosticLimiter, ErrorCode, GroupFilter, GroupMemberships, GroupStatus, IpConfig,
-    IpConfigEntry, IpFamily, IpGroup, IpPrefix, LeaseError, LeaseExpiry, LeasePolicy, VARINT_MAX,
-    pairs,
+    ConfigError, Control, DiagnosticLimiter, ErrorCode, GroupFilter, GroupMemberships, GroupStatus,
+    IpConfig, IpConfigEntry, IpDelivery, IpFamily, IpGroup, IpPrefix, LeaseError, LeaseExpiry,
+    LeasePolicy, VARINT_MAX, pairs,
 };
 
 use crate::error::ClientError;
@@ -34,6 +34,7 @@ pub(super) struct Lease {
     host: HostInterface,
     config: Vec<u8>,
     mtu: u16,
+    delivery: IpDelivery,
     assigned: Vec<IpPrefix>,
     broadcasts: Vec<Ipv4Addr>,
     groups: GroupMemberships,
@@ -48,6 +49,7 @@ impl Lease {
             host,
             config: Vec::new(),
             mtu: 0,
+            delivery: IpDelivery::Reliable,
             assigned: Vec::new(),
             broadcasts: Vec::new(),
             groups: GroupMemberships::default(),
@@ -61,6 +63,10 @@ impl Lease {
 
     pub(super) const fn mtu(&self) -> u16 {
         self.mtu
+    }
+
+    pub(super) const fn delivery(&self) -> IpDelivery {
+        self.delivery
     }
 
     pub(super) const fn expiry(&self) -> Option<u64> {
@@ -140,13 +146,18 @@ impl Lease {
 
     fn update(&mut self, update: &[u8]) -> Result<(), ClientError> {
         let config = merge(&self.config, update)?;
-        self.host.update(IpConfig::parse(&config)?)?;
+        let parsed = IpConfig::parse(&config)?;
+        let (_, delivery) = parsed.flow_parameters()?;
+        if delivery != self.delivery {
+            return Err(ConfigError::InvalidDelivery(delivery.to_u8()).into());
+        }
+        self.host.update(parsed)?;
         self.load(config)
     }
 
     fn load(&mut self, config: Vec<u8>) -> Result<(), ClientError> {
         let parsed = IpConfig::parse(&config)?;
-        self.mtu = parsed.reliable_mtu()?;
+        (self.mtu, self.delivery) = parsed.flow_parameters()?;
         self.assigned.clear();
         self.broadcasts.clear();
         self.expiry = None;

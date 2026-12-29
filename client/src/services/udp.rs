@@ -10,13 +10,14 @@ use rin_core::{
 };
 
 use crate::error::ClientError;
-use crate::session::{SessionHandle, StreamSender};
+use crate::session::{DatagramReceiver, DatagramSender, FlowKind, SessionHandle, StreamSender};
 
 use super::{Destination, ServiceReceiver, accepted, open, require_service};
 
 pub struct UdpSender {
     flow_id: u64,
     stream: StreamSender,
+    datagrams: Option<DatagramSender>,
 }
 
 impl UdpSender {
@@ -25,6 +26,12 @@ impl UdpSender {
     }
 
     pub async fn send(&mut self, payload: &[u8]) -> Result<(), ClientError> {
+        if let Some(datagrams) = &self.datagrams
+            && payload.len() <= datagrams.payload_limit()
+        {
+            datagrams.send(payload.to_vec());
+            return Ok(());
+        }
         let mut capsule = Vec::new();
         encode_udp_capsule(payload, &mut capsule).map_err(|_| ClientError::PayloadTooLarge)?;
         self.stream.send(capsule).await
@@ -36,14 +43,31 @@ impl UdpSender {
 }
 
 pub struct UdpReceiver {
+    capsules: CapsuleSource,
+    datagrams: Option<DatagramReceiver>,
+}
+
+impl UdpReceiver {
+    pub async fn receive(&mut self) -> Result<Option<Vec<u8>>, ClientError> {
+        let Some(datagrams) = &mut self.datagrams else {
+            return self.capsules.receive().await;
+        };
+        tokio::select! {
+            Some(payload) = datagrams.receive() => Ok(Some(payload)),
+            received = self.capsules.receive() => received,
+        }
+    }
+}
+
+struct CapsuleSource {
     capsules: UdpCapsuleReader,
     pending: Vec<u8>,
     consumed: usize,
     stream: ServiceReceiver,
 }
 
-impl UdpReceiver {
-    pub async fn receive(&mut self) -> Result<Option<Vec<u8>>, ClientError> {
+impl CapsuleSource {
+    async fn receive(&mut self) -> Result<Option<Vec<u8>>, ClientError> {
         loop {
             let mut input = &self.pending[self.consumed..];
             let payload = self.capsules.next_payload(&mut input)?.map(<[u8]>::to_vec);
@@ -70,7 +94,11 @@ pub async fn connect_udp(
     UdpRequest {
         host: destination.host()?,
         port: destination.port,
-        delivery: DeliveryMode::Reliable,
+        delivery: if session.has_datagrams() {
+            DeliveryMode::Auto
+        } else {
+            DeliveryMode::Reliable
+        },
     }
     .encode(&mut request)
     .map_err(|_| ClientError::InvalidDestination)?;
@@ -95,16 +123,29 @@ pub async fn connect_udp(
             return Err(error);
         }
     };
+    let (datagram_sender, datagram_receiver) = if session.has_datagrams() {
+        session
+            .register_datagrams(sender.stream_id(), flow_id, FlowKind::Udp)
+            .await
+            .ok()
+            .unzip()
+    } else {
+        (None, None)
+    };
     let receiver = UdpReceiver {
-        capsules: UdpCapsuleReader::new(),
-        pending: Vec::new(),
-        consumed: 0,
-        stream: receiver,
+        capsules: CapsuleSource {
+            capsules: UdpCapsuleReader::new(),
+            pending: Vec::new(),
+            consumed: 0,
+            stream: receiver,
+        },
+        datagrams: datagram_receiver,
     };
     Ok((
         UdpSender {
             flow_id,
             stream: sender,
+            datagrams: datagram_sender,
         },
         receiver,
     ))

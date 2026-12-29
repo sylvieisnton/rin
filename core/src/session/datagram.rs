@@ -302,6 +302,12 @@ impl Session {
         Ok(())
     }
 
+    pub fn limit_datagram_send(&mut self, carrier_limit: usize) {
+        if let Some(datagrams) = &mut self.datagrams {
+            datagrams.send_limit = datagrams.send_limit.min(carrier_limit);
+        }
+    }
+
     pub fn retire_datagram_flow(&mut self, flow_id: u64) -> bool {
         self.datagrams
             .as_mut()

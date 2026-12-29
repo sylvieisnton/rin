@@ -82,7 +82,7 @@ Passthrough requires the advertised socket service and, for UDP, the negotiated 
 - TCP
     - Open one section 9.2 stream per VPN connection. Pass bytes unchanged in both directions and preserve half-closes.
 - UDP
-    - Open one section 9.3 flow per local association and fixed remote endpoint with delivery `RELIABLE` (1), carrying one UDP payload per capsule in each direction. The relay MUST discard replies from other endpoints, and changing destinations requires a new authorized request.
+    - Open one section 9.3 flow per local association and fixed remote endpoint. The adapter requests delivery `AUTO` (0) when the session has a datagram carrier and `RELIABLE` (1) otherwise. Under `AUTO`, a payload travels as a datagram when it fits the effective datagram payload and as a capsule when it does not, so no payload is dropped for its size. Each datagram or capsule carries exactly one UDP payload, and order between the two paths is not preserved. The relay MUST discard replies from other endpoints, and changing destinations requires a new authorized request.
 
 The adapter MUST report socket failure to the VPN client on service ERROR, `RESET`, or session loss, and MUST NOT retry directly or replay buffered VPN traffic on a new stream. Service OK indicates socket readiness only. The VPN client MUST authenticate its own peer before declaring VPN success.
 

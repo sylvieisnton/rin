@@ -76,6 +76,7 @@ pub(super) async fn dial(endpoint: &Endpoint, tls: &TlsClient) -> Result<Dialed,
             }),
         },
         cover: None,
+        datagrams: None,
     })
 }
 

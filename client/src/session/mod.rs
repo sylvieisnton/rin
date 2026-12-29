@@ -3,18 +3,23 @@
 // Additional terms under Section 7: see COPYRIGHT.md.
 
 mod connect;
+mod datagram;
 mod driver;
 mod stream;
 
+use rin_core::StreamId;
 use rin_core::service::ServiceId;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::error::ClientError;
 
+use self::datagram::Outgoing;
 use self::driver::Command;
 
 pub use self::connect::{HANDSHAKE_TIMEOUT, Requirements, connect};
+pub(crate) use self::datagram::FlowKind;
+pub use self::datagram::{DatagramReceiver, DatagramSender};
 pub use self::driver::DRAIN_TIMEOUT;
 pub use self::stream::{StreamReceiver, StreamSender};
 
@@ -24,6 +29,8 @@ pub struct SessionHandle {
     features: u64,
     services: Vec<u64>,
     draining: watch::Receiver<bool>,
+    outgoing: mpsc::Sender<Outgoing>,
+    has_datagrams: bool,
 }
 
 impl SessionHandle {
@@ -33,6 +40,34 @@ impl SessionHandle {
 
     pub fn services(&self) -> &[u64] {
         &self.services
+    }
+
+    pub const fn has_datagrams(&self) -> bool {
+        self.has_datagrams
+    }
+
+    pub(crate) async fn register_datagrams(
+        &self,
+        stream_id: StreamId,
+        flow_id: u64,
+        kind: FlowKind,
+    ) -> Result<(DatagramSender, DatagramReceiver), ClientError> {
+        let (reply, registered) = oneshot::channel();
+        self.commands
+            .send(Command::Register {
+                stream_id,
+                flow_id,
+                kind,
+                reply,
+            })
+            .map_err(|_| ClientError::SessionClosed)?;
+        let registered = registered.await.map_err(|_| ClientError::SessionClosed)??;
+        Ok(datagram::flow(
+            flow_id,
+            registered,
+            self.outgoing.clone(),
+            self.commands.clone(),
+        ))
     }
 
     pub(crate) async fn draining(&self) {

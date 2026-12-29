@@ -284,6 +284,7 @@ pub(super) async fn dial(
             source: Source::WebSocket(receiver),
         },
         cover,
+        datagrams: None,
     })
 }
 

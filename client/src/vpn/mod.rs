@@ -14,6 +14,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rin_core::params::FEATURE_IP_DATAGRAM;
 use rin_core::{
     Capsule, ConfigError, DeliveryMode, ErrorCode, IpConfig, IpConfigEntry, IpDelivery, IpFamily,
     IpPrefix, IpRequest,
@@ -22,7 +23,7 @@ use rin_core::{
 use crate::config::VpnConfig;
 use crate::error::ClientError;
 use crate::services::{IpStream, request_ip};
-use crate::session::{SessionHandle, StreamSender};
+use crate::session::{FlowKind, SessionHandle, StreamSender};
 use crate::vpn::control::{Lease, join_request};
 use crate::vpn::dns::apply_resolvers;
 use crate::vpn::rollback::Journal;
@@ -50,7 +51,7 @@ struct Desired {
 
 impl Desired {
     fn new(config: IpConfig<'_>, vpn: &VpnConfig) -> Result<Self, ClientError> {
-        let mtu = config.reliable_mtu()?;
+        let (mtu, _) = config.flow_parameters()?;
         let mut addresses = Vec::new();
         for entry in config.entries() {
             if let IpConfigEntry::Address(prefix) = entry? {
@@ -195,10 +196,7 @@ pub async fn run_tunnel(
     let request = IpRequest {
         lease: Some(&vpn.lease),
         mtu: vpn.mtu,
-        delivery: Some(match vpn.delivery {
-            DeliveryMode::Auto | DeliveryMode::Reliable => DeliveryMode::Reliable,
-            DeliveryMode::DatagramOnly => return Err(ClientError::DatagramTunnelUnavailable),
-        }),
+        delivery: Some(requested_delivery(session, vpn.delivery)?),
         groups: Vec::new(),
     };
     let stream = tokio::select! {
@@ -211,13 +209,30 @@ pub async fn run_tunnel(
         mut sender,
         mut receiver,
         config,
+        flow_id,
     } = stream;
 
-    let lease = match set_up(vpn, relay_addresses, config) {
+    let (lease, delivery, max_datagram_size) = match set_up(session, vpn, relay_addresses, config) {
         Ok(lease) => lease,
         Err(error) => {
             sender.reset(failure_code(&error));
             return Err(error);
+        }
+    };
+    let datagrams = match delivery {
+        IpDelivery::Reliable => None,
+        IpDelivery::Datagram => {
+            let kind = FlowKind::Ip { max_datagram_size };
+            match session
+                .register_datagrams(sender.stream_id(), flow_id, kind)
+                .await
+            {
+                Ok(flow) => Some(flow),
+                Err(error) => {
+                    sender.reset(failure_code(&error));
+                    return Err(error);
+                }
+            }
         }
     };
     let tun = lease.borrow_mut().host_mut().tun();
@@ -225,9 +240,17 @@ pub async fn run_tunnel(
 
     let ended = async {
         join_groups(&lease, &vpn.groups, &mut sender).await?;
+        let (uplink, datagram_receiver) = match datagrams {
+            Some((datagram_sender, datagram_receiver)) => (
+                pump::Uplink::Datagrams(datagram_sender),
+                Some(datagram_receiver),
+            ),
+            None => (pump::Uplink::Capsules(&mut sender), None),
+        };
         tokio::select! {
-            ended = pump::uplink(&tun, &lease, &mut sender) => ended,
+            ended = pump::uplink(&tun, &lease, uplink) => ended,
             ended = pump::downlink(&tun, &lease, &mut receiver) => ended,
+            ended = pump::datagram_downlink(&tun, &lease, datagram_receiver) => ended,
             ended = pump::refresh_exclusions(&lease, &vpn.excluded_domains) => ended,
             ended = pump::expiry(&lease) => ended,
             () = session.draining() => Err(ClientError::Draining),
@@ -242,19 +265,44 @@ pub async fn run_tunnel(
     ended
 }
 
+fn requested_delivery(
+    session: &SessionHandle,
+    configured: DeliveryMode,
+) -> Result<DeliveryMode, ClientError> {
+    let available = session.has_datagrams() && session.features() & FEATURE_IP_DATAGRAM != 0;
+    match configured {
+        DeliveryMode::Auto if available => Ok(DeliveryMode::Auto),
+        DeliveryMode::Auto | DeliveryMode::Reliable => Ok(DeliveryMode::Reliable),
+        DeliveryMode::DatagramOnly if available => Ok(DeliveryMode::DatagramOnly),
+        DeliveryMode::DatagramOnly => Err(ClientError::DatagramTunnelUnavailable),
+    }
+}
+
 fn set_up(
+    session: &SessionHandle,
     vpn: &VpnConfig,
     relay_addresses: &[IpAddr],
     config: Vec<u8>,
-) -> Result<RefCell<Lease>, ClientError> {
+) -> Result<(RefCell<Lease>, IpDelivery, Option<u32>), ClientError> {
     let parsed = IpConfig::parse(&config)?;
-    if parsed.delivery() != Some(IpDelivery::Reliable) {
-        return Err(
-            ConfigError::InvalidDelivery(parsed.delivery().map_or(0, IpDelivery::to_u8)).into(),
-        );
+    let (_, delivery) = parsed.flow_parameters()?;
+    let acceptable = match requested_delivery(session, vpn.delivery)? {
+        DeliveryMode::Auto => true,
+        DeliveryMode::Reliable => delivery == IpDelivery::Reliable,
+        DeliveryMode::DatagramOnly => delivery == IpDelivery::Datagram,
+    };
+    if !acceptable {
+        return Err(ConfigError::InvalidDelivery(delivery.to_u8()).into());
+    }
+    let mut max_datagram_size = None;
+    for entry in parsed.entries() {
+        if let IpConfigEntry::MaxDatagramSize(size) = entry? {
+            max_datagram_size = Some(size);
+        }
     }
     let host = HostInterface::apply(parsed, vpn, relay_addresses)?;
-    Ok(RefCell::new(Lease::new(host, config)?))
+    let lease = RefCell::new(Lease::new(host, config)?);
+    Ok((lease, delivery, max_datagram_size))
 }
 
 async fn join_groups(
@@ -263,23 +311,19 @@ async fn join_groups(
     sender: &mut StreamSender,
 ) -> Result<(), ClientError> {
     for group in groups {
-        let mtu = {
+        let (mtu, delivery) = {
             let lease = lease.borrow();
             if !lease.has_family(*group) {
                 continue;
             }
-            lease.mtu()
+            (lease.mtu(), lease.delivery())
         };
         let (family, address) = match group {
             IpAddr::V4(address) => (IpFamily::Ipv4, address.octets().to_vec()),
             IpAddr::V6(address) => (IpFamily::Ipv6, address.octets().to_vec()),
         };
         let mut capsule = Vec::new();
-        Capsule::Control(join_request(family, &address)).encode(
-            &mut capsule,
-            IpDelivery::Reliable,
-            mtu,
-        )?;
+        Capsule::Control(join_request(family, &address)).encode(&mut capsule, delivery, mtu)?;
         sender.send(capsule).await?;
     }
     Ok(())

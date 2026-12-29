@@ -2,21 +2,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under Section 7: see COPYRIGHT.md.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Bound;
 use std::time::Duration;
 
 use rin_core::params::{DEFAULT_INITIAL_MAX_DATA, DEFAULT_INITIAL_MAX_STREAM_DATA};
-use rin_core::service::ServiceId;
+use rin_core::service::{DeliveryMode, ServiceId};
 use rin_core::{
-    CarrierError, ErrorCode, MuxError, Session, SessionError, SessionEvent, StreamId, varint,
+    CarrierError, ErrorCode, IpDelivery, IpFlow, MuxError, Session, SessionError, SessionEvent,
+    StreamId, varint,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::carrier::{CLOSE_TIMEOUT, CarrierReceiver, CarrierSender};
+use crate::carrier::{CLOSE_TIMEOUT, CarrierReceiver, CarrierSender, DatagramLink};
 use crate::error::ClientError;
 
+use super::datagram::{FlowKind, Outgoing, Registered};
 use super::stream::{Incoming, StreamReceiver, StreamSender};
 
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -25,6 +27,8 @@ const CONNECTION_CREDIT_THRESHOLD: u64 = DEFAULT_INITIAL_MAX_DATA / 4;
 const STREAM_CREDIT_THRESHOLD: u64 = DEFAULT_INITIAL_MAX_STREAM_DATA / 4;
 const MIN_TICK: Duration = Duration::from_millis(50);
 const MAX_TICK: Duration = Duration::from_secs(1);
+const FLOW_QUEUE_DEPTH: usize = 256;
+const GENERATION_HEADROOM: usize = 3;
 
 type Completion = oneshot::Sender<Result<(), ClientError>>;
 type Opened = oneshot::Sender<Result<(StreamSender, StreamReceiver), ClientError>>;
@@ -51,6 +55,15 @@ pub(super) enum Command {
     Consumed {
         stream_id: StreamId,
         length: u64,
+    },
+    Register {
+        stream_id: StreamId,
+        flow_id: u64,
+        kind: FlowKind,
+        reply: oneshot::Sender<Result<Registered, ClientError>>,
+    },
+    Retire {
+        flow_id: u64,
     },
     Close,
 }
@@ -124,12 +137,23 @@ impl Ending {
     }
 }
 
+pub(super) struct Channels {
+    pub(super) commands: mpsc::UnboundedReceiver<Command>,
+    pub(super) handle: mpsc::WeakUnboundedSender<Command>,
+    pub(super) outgoing: mpsc::Receiver<Outgoing>,
+    pub(super) datagrams: Option<DatagramLink>,
+}
+
 pub(super) struct Driver {
     session: Session,
     sender: CarrierSender,
     receiver: CarrierReceiver,
     commands: mpsc::UnboundedReceiver<Command>,
     handle: mpsc::WeakUnboundedSender<Command>,
+    outgoing: mpsc::Receiver<Outgoing>,
+    datagram_sender: Option<mpsc::Sender<Vec<u8>>>,
+    datagram_receiver: Option<mpsc::Receiver<Vec<u8>>>,
+    flows: HashMap<u64, mpsc::Sender<Vec<u8>>>,
     streams: BTreeMap<StreamId, Stream>,
     opening: VecDeque<(ServiceId, Opened)>,
     unsent: Option<StreamId>,
@@ -151,18 +175,29 @@ impl Driver {
         session: Session,
         sender: CarrierSender,
         receiver: CarrierReceiver,
-        commands: mpsc::UnboundedReceiver<Command>,
-        handle: mpsc::WeakUnboundedSender<Command>,
+        channels: Channels,
         idle_timeout: Duration,
         cover_interval_ms: u32,
     ) -> Self {
         let now = Instant::now();
+        let Channels {
+            commands,
+            handle,
+            outgoing,
+            datagrams,
+        } = channels;
+        let (datagram_sender, datagram_receiver) =
+            datagrams.map(|link| (link.sender, link.receiver)).unzip();
         Self {
             session,
             sender,
             receiver,
             commands,
             handle,
+            outgoing,
+            datagram_sender,
+            datagram_receiver,
+            flows: HashMap::new(),
             streams: BTreeMap::new(),
             opening: VecDeque::new(),
             unsent: None,
@@ -217,6 +252,16 @@ impl Driver {
                         return Ending::close(ErrorCode::NONE, Ok(()));
                     }
                     Some(command) => self.command(command).map(|()| None),
+                },
+                Some(datagram) = self.outgoing.recv() => {
+                    self.send_datagram(&datagram).map(|()| None)
+                }
+                record = receive_datagram(self.datagram_receiver.as_mut()) => match record {
+                    Some(record) => self.receive_datagram(&record).map(|()| None),
+                    None => {
+                        self.datagram_receiver = None;
+                        Ok(None)
+                    }
                 },
                 permit = self.sender.reserve(), if delay == Some(Duration::ZERO) => match permit {
                     Ok(permit) => self.session.poll_transmit().map(|record| {
@@ -376,7 +421,89 @@ impl Driver {
                     }
                 }
             }
+            Command::Register {
+                stream_id,
+                flow_id,
+                kind,
+                reply,
+            } => {
+                let registered = self.register(stream_id, flow_id, kind);
+                if reply.send(registered).is_err() {
+                    self.retire(flow_id);
+                }
+            }
+            Command::Retire { flow_id } => self.retire(flow_id),
             Command::Close => {}
+        }
+        Ok(())
+    }
+
+    fn register(
+        &mut self,
+        stream_id: StreamId,
+        flow_id: u64,
+        kind: FlowKind,
+    ) -> Result<Registered, ClientError> {
+        match kind {
+            FlowKind::Udp => self.session.register_udp_datagram_flow(
+                stream_id,
+                flow_id,
+                DeliveryMode::Auto,
+                None,
+            )?,
+            FlowKind::Ip { max_datagram_size } => self.session.register_ip_datagram_flow(
+                stream_id,
+                IpFlow {
+                    flow_id,
+                    lease: "",
+                    delivery: IpDelivery::Datagram,
+                },
+                max_datagram_size,
+            )?,
+        }
+        let payload_limit = self
+            .session
+            .datagram_payload_limit(flow_id)
+            .unwrap_or(0)
+            .saturating_sub(GENERATION_HEADROOM);
+        let (sender, incoming) = mpsc::channel(FLOW_QUEUE_DEPTH);
+        self.flows.insert(flow_id, sender);
+        Ok(Registered {
+            payload_limit,
+            incoming,
+        })
+    }
+
+    fn retire(&mut self, flow_id: u64) {
+        self.flows.remove(&flow_id);
+        self.session.retire_datagram_flow(flow_id);
+    }
+
+    fn send_datagram(&mut self, datagram: &Outgoing) -> Result<(), SessionError> {
+        let Some(sender) = &self.datagram_sender else {
+            return Ok(());
+        };
+        match self
+            .session
+            .send_datagram(datagram.flow_id, &datagram.payload)
+        {
+            Ok(record) => {
+                let _ = sender.try_send(record);
+                Ok(())
+            }
+            Err(SessionError::Datagram(_)) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn receive_datagram(&mut self, record: &[u8]) -> Result<(), SessionError> {
+        if let Some(SessionEvent::Datagram { flow_id, payload }) =
+            self.session.receive_datagram(record)?
+        {
+            self.last_receive = Instant::now();
+            if let Some(flow) = self.flows.get(&flow_id) {
+                let _ = flow.try_send(payload);
+            }
         }
         Ok(())
     }
@@ -619,5 +746,12 @@ impl Driver {
             self.session.cover_traffic(elapsed, idle)?;
         }
         Ok(None)
+    }
+}
+
+async fn receive_datagram(receiver: Option<&mut mpsc::Receiver<Vec<u8>>>) -> Option<Vec<u8>> {
+    match receiver {
+        Some(receiver) => receiver.recv().await,
+        None => std::future::pending().await,
     }
 }

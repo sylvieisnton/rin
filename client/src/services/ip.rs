@@ -14,6 +14,7 @@ pub struct IpStream {
     pub sender: StreamSender,
     pub receiver: ServiceReceiver,
     pub config: Vec<u8>,
+    pub flow_id: u64,
 }
 
 pub async fn request_ip(
@@ -32,17 +33,19 @@ pub async fn request_ip(
             match accepted(&response) {
                 Ok(payload) => {
                     let (ip, rest) = IpResponse::parse_prefix(payload)?;
-                    Ok((Ok(ip.config.to_vec()), bytes.len() - rest.len()))
+                    let granted = (ip.flow_id, ip.config.to_vec());
+                    Ok((Ok(granted), bytes.len() - rest.len()))
                 }
                 Err(error) => Ok((Err(error), bytes.len() - response.payload.len())),
             }
         })
         .await?;
     match outcome {
-        Ok(config) => Ok(IpStream {
+        Ok((flow_id, config)) => Ok(IpStream {
             sender,
             receiver,
             config,
+            flow_id,
         }),
         Err(error) => {
             sender.reset(ErrorCode::NONE);

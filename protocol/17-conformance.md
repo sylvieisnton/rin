@@ -21,6 +21,7 @@ Implementations claiming external VPN passthrough (section 11.7) MUST also verif
 - With IP disabled, authorized passthrough preserves TCP bytes and half-closes and keeps consecutive UDP payloads separate. Replies from a different UDP endpoint are discarded, and missing `UDP_DELIVERY_MODES` prevents UDP setup.
 - When socket policy denies the VPN destination, a valid IP lease cannot authorize passthrough, and neither a denial nor session loss triggers a direct connection.
 - A VPN server given as a DNS name reaches the relay as a name, with no local lookup of that name.
+- On a datagram carrier, UDP payloads below and above the effective datagram payload both arrive intact, the former as datagrams and the latter as capsules.
 
 Implementations claiming client host configuration (section 11.8) MUST also verify:
 - Only destinations both offered by the relay and authorized locally are routed into the tunnel, and excluded destinations bypass it.

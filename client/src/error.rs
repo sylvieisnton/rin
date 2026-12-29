@@ -71,6 +71,11 @@ pub enum ClientError {
     WebSocketFrame,
     Http2Unavailable,
     TunnelRejected { status: u16 },
+    Quic(quiche::Error),
+    Http3(quiche::h3::Error),
+    WebTransportUnavailable,
+    WebRtc(str0m::RtcError),
+    InvalidSignaling,
     Session(SessionError),
     HandshakeTimeout,
     HandshakeRejected { code: ErrorCode },
@@ -284,6 +289,13 @@ impl fmt::Display for ClientError {
             Self::TooManyGroups { limit } => {
                 write!(formatter, "more than {limit} multicast groups")
             }
+            Self::Quic(error) => write!(formatter, "QUIC failed: {error}"),
+            Self::Http3(error) => write!(formatter, "HTTP/3 failed: {error}"),
+            Self::WebTransportUnavailable => {
+                formatter.write_str("relay does not offer WebTransport")
+            }
+            Self::WebRtc(error) => write!(formatter, "WebRTC failed: {error}"),
+            Self::InvalidSignaling => formatter.write_str("invalid WebRTC signaling"),
             Self::Capsule(error) => write!(formatter, "invalid tunnel data: {error:?}"),
             Self::UnexpectedControl => {
                 formatter.write_str("relay sent a control message meant for the relay")
@@ -292,7 +304,7 @@ impl fmt::Display for ClientError {
             Self::TunnelClosed => formatter.write_str("relay closed the tunnel"),
             Self::LeaseExpired => formatter.write_str("the address lease expired"),
             Self::DatagramTunnelUnavailable => {
-                formatter.write_str("datagram tunnels are not implemented")
+                formatter.write_str("datagram delivery is not available on this session")
             }
             Self::Signal(error) => write!(formatter, "cannot watch for signals: {error}"),
             Self::NoDefaultInterface => {
@@ -328,6 +340,9 @@ impl std::error::Error for ClientError {
             Self::Tls(error) => Some(error),
             Self::Http(error) => Some(error),
             Self::Http2(error) => Some(error),
+            Self::Quic(error) => Some(error),
+            Self::Http3(error) => Some(error),
+            Self::WebRtc(error) => Some(error),
             Self::MalformedConfig(error) => Some(error),
             _ => None,
         }
@@ -415,5 +430,23 @@ impl From<ConfigError> for ClientError {
 impl From<CapsuleError> for ClientError {
     fn from(error: CapsuleError) -> Self {
         Self::Capsule(error)
+    }
+}
+
+impl From<quiche::Error> for ClientError {
+    fn from(error: quiche::Error) -> Self {
+        Self::Quic(error)
+    }
+}
+
+impl From<quiche::h3::Error> for ClientError {
+    fn from(error: quiche::h3::Error) -> Self {
+        Self::Http3(error)
+    }
+}
+
+impl From<str0m::RtcError> for ClientError {
+    fn from(error: str0m::RtcError) -> Self {
+        Self::WebRtc(error)
     }
 }

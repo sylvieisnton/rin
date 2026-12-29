@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use btls::rand::rand_bytes;
 use rin_core::params::{
-    DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_INITIAL_MAX_DATA, DEFAULT_INITIAL_MAX_STREAM_DATA,
-    FEATURE_PADDING, FEATURE_SESSION_DRAIN, FEATURE_UDP_DELIVERY_MODES, Param, Profile,
-    SessionParams,
+    DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_INITIAL_MAX_DATA, DEFAULT_INITIAL_MAX_STREAM_DATA, FEATURE_IP,
+    FEATURE_IP_DATAGRAM, FEATURE_PADDING, FEATURE_SESSION_DRAIN, FEATURE_UDP_DELIVERY_MODES, Param,
+    Profile, SessionParams,
 };
 use rin_core::service::ServiceId;
 use rin_core::{
@@ -25,12 +25,13 @@ use crate::error::ClientError;
 use crate::tls::TlsClient;
 
 use super::SessionHandle;
-use super::driver::Driver;
+use super::driver::{Channels, Driver};
 
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const PROTOCOL_VERSION: u16 = 0x0100;
 const CIPHER_SUITE: u16 = 1;
 const SERVICE_VERSION: u16 = 1;
+const DATAGRAM_QUEUE_DEPTH: usize = 256;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Requirements {
@@ -54,20 +55,28 @@ pub async fn connect(
     if config.profile.as_ref().is_some_and(needs_padding) {
         required |= FEATURE_PADDING;
     }
-    let offered = required | FEATURE_SESSION_DRAIN | FEATURE_PADDING | FEATURE_UDP_DELIVERY_MODES;
-
     let Dialed {
         sender,
         mut receiver,
         cover,
+        datagrams,
     } = dial(config, trust, tls).await?;
+    let mut offered =
+        required | FEATURE_SESSION_DRAIN | FEATURE_PADDING | FEATURE_UDP_DELIVERY_MODES;
+    if datagrams.is_some() && offered & FEATURE_IP != 0 {
+        offered |= FEATURE_IP_DATAGRAM;
+    }
     let client = ClientConfig {
         server_identity: trust.identity_key,
         server_token_key,
         client_nonce: random()?,
         client_eph_private: random()?,
         auth,
-        params: client_params(config, offered)?,
+        params: client_params(
+            config,
+            offered,
+            datagrams.as_ref().map(|link| link.receive_limit),
+        )?,
         version_min: PROTOCOL_VERSION,
         version_max: PROTOCOL_VERSION,
         cipher_suite: CIPHER_SUITE,
@@ -94,7 +103,11 @@ pub async fn connect(
     .await
     .unwrap_or(Err(ClientError::HandshakeTimeout))?;
 
-    let (features, services, idle_timeout_ms) = {
+    if let Some(link) = &datagrams {
+        session.limit_datagram_send(link.send_limit);
+    }
+
+    let (features, services, idle_timeout_ms, max_datagram_size) = {
         let peer = session.peer_params().ok_or(ClientError::SessionClosed)?;
         let services: Vec<u64> = peer
             .entries()
@@ -108,7 +121,12 @@ pub async fn connect(
                 _ => None,
             })
             .collect();
-        (peer.feature_bits(), services, peer.idle_timeout_ms())
+        (
+            peer.feature_bits(),
+            services,
+            peer.idle_timeout_ms(),
+            peer.max_datagram_size(),
+        )
     };
     let missing_features = required & !features;
     let missing_service = requirements
@@ -133,12 +151,18 @@ pub async fn connect(
         .as_ref()
         .map_or(0, |profile| profile.shaping.cover_interval_ms);
     let (commands, queue) = mpsc::unbounded_channel();
+    let (outgoing, outgoing_queue) = mpsc::channel(DATAGRAM_QUEUE_DEPTH);
+    let has_datagrams = datagrams.is_some() && max_datagram_size != 0;
     let driver = Driver::new(
         session,
         sender,
         receiver,
-        queue,
-        commands.downgrade(),
+        Channels {
+            commands: queue,
+            handle: commands.downgrade(),
+            outgoing: outgoing_queue,
+            datagrams,
+        },
         Duration::from_millis(u64::from(idle_timeout_ms.min(DEFAULT_IDLE_TIMEOUT_MS))),
         cover_interval_ms,
     );
@@ -149,6 +173,8 @@ pub async fn connect(
         features,
         services,
         draining,
+        outgoing,
+        has_datagrams,
     })
 }
 
@@ -198,12 +224,19 @@ async fn flush(session: &mut Session, sender: &CarrierSender) -> Result<(), Clie
     Ok(())
 }
 
-fn client_params(config: &Config, features: u64) -> Result<Vec<u8>, ClientError> {
+fn client_params(
+    config: &Config,
+    features: u64,
+    max_datagram_size: Option<u32>,
+) -> Result<Vec<u8>, ClientError> {
     let mut params = SessionParams::new();
     params.push(Param::InitialMaxData(DEFAULT_INITIAL_MAX_DATA));
     params.push(Param::InitMaxStrData(DEFAULT_INITIAL_MAX_STREAM_DATA));
     params.push(Param::InitMaxStr2(0));
     params.push(Param::InitMaxStr1(0));
+    if let Some(size) = max_datagram_size {
+        params.push(Param::MaxDatagramSize(size));
+    }
     params.push(Param::IdleTimeoutMs(DEFAULT_IDLE_TIMEOUT_MS));
     params.push(Param::FeatureBits(features));
     if let Some(profile) = &config.profile {

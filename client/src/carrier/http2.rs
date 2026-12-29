@@ -175,6 +175,7 @@ pub(super) async fn dial(
             }),
         },
         cover,
+        datagrams: None,
     })
 }
 

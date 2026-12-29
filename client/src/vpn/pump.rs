@@ -3,13 +3,13 @@
 // Additional terms under Section 7: see COPYRIGHT.md.
 
 use std::cell::RefCell;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use rin_core::{Capsule, CapsuleReader, IpDelivery, LeaseError};
+use rin_core::{Capsule, CapsuleReader, IpFragmenter, IpReassembler, LeaseError};
 
 use crate::error::ClientError;
 use crate::services::ServiceReceiver;
-use crate::session::StreamSender;
+use crate::session::{DatagramReceiver, DatagramSender, StreamSender};
 use crate::vpn::control::{Lease, unix_time};
 use crate::vpn::dns::resolve_domains;
 use crate::vpn::tun::Tun;
@@ -18,11 +18,17 @@ const MAX_PACKET_SIZE: usize = 65_535;
 const DOMAIN_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 const EXPIRY_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
+pub(super) enum Uplink<'a> {
+    Capsules(&'a mut StreamSender),
+    Datagrams(DatagramSender),
+}
+
 pub(super) async fn uplink(
     tun: &Tun,
     lease: &RefCell<Lease>,
-    sender: &mut StreamSender,
+    mut path: Uplink<'_>,
 ) -> Result<(), ClientError> {
+    let mut packet_id = 0;
     let mut packet = vec![0; MAX_PACKET_SIZE];
     loop {
         let length = tun
@@ -43,9 +49,46 @@ pub(super) async fn uplink(
                 Err(_) => continue,
             }
         };
-        let mut capsule = Vec::new();
-        Capsule::Packet(packet).encode(&mut capsule, IpDelivery::Reliable, mtu)?;
-        sender.send(capsule).await?;
+        match &mut path {
+            Uplink::Capsules(sender) => {
+                let delivery = lease.borrow().delivery();
+                let mut capsule = Vec::new();
+                Capsule::Packet(packet).encode(&mut capsule, delivery, mtu)?;
+                sender.send(capsule).await?;
+            }
+            Uplink::Datagrams(sender) => {
+                send_datagrams(sender, lease, packet_id, packet, mtu);
+                packet_id += 1;
+            }
+        }
+    }
+}
+
+fn send_datagrams(
+    sender: &DatagramSender,
+    lease: &RefCell<Lease>,
+    packet_id: u64,
+    packet: &[u8],
+    mtu: u16,
+) {
+    if packet.len() <= sender.payload_limit() {
+        sender.send(packet.to_vec());
+        return;
+    }
+    let fragments = match IpFragmenter::new(packet_id, packet, mtu, sender.payload_limit()) {
+        Ok(fragments) => fragments,
+        Err(error) => {
+            lease
+                .borrow_mut()
+                .report(|| format!("cannot fragment a packet: {error:?}"));
+            return;
+        }
+    };
+    for fragment in fragments {
+        let mut payload = Vec::new();
+        if fragment.encode(&mut payload).is_ok() {
+            sender.send(payload);
+        }
     }
 }
 
@@ -54,7 +97,11 @@ pub(super) async fn downlink(
     lease: &RefCell<Lease>,
     receiver: &mut ServiceReceiver,
 ) -> Result<(), ClientError> {
-    let mut capsules = CapsuleReader::new(IpDelivery::Reliable, lease.borrow().mtu())?;
+    let (delivery, mtu) = {
+        let lease = lease.borrow();
+        (lease.delivery(), lease.mtu())
+    };
+    let mut capsules = CapsuleReader::new(delivery, mtu)?;
     while let Some(data) = receiver.receive().await? {
         let mut input = data.as_slice();
         while !input.is_empty() {
@@ -86,6 +133,38 @@ pub(super) async fn downlink(
     }
     capsules.finish()?;
     Err(ClientError::TunnelClosed)
+}
+
+pub(super) async fn datagram_downlink(
+    tun: &Tun,
+    lease: &RefCell<Lease>,
+    receiver: Option<DatagramReceiver>,
+) -> Result<(), ClientError> {
+    let Some(mut receiver) = receiver else {
+        return std::future::pending().await;
+    };
+    let mut reassembler = IpReassembler::default();
+    while let Some(payload) = receiver.receive().await {
+        let mtu = lease.borrow().mtu();
+        match reassembler.receive(&payload, mtu, true, Instant::now()) {
+            Ok(Some(packet)) => {
+                if lease.borrow().check_downlink(&packet).is_ok()
+                    && let Err(error) = tun.send(&packet).await
+                {
+                    lease
+                        .borrow_mut()
+                        .report(|| format!("cannot write to the tunnel interface: {error}"));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                lease
+                    .borrow_mut()
+                    .report(|| format!("dropped a datagram from the relay: {error:?}"));
+            }
+        }
+    }
+    Err(ClientError::SessionClosed)
 }
 
 pub(super) async fn refresh_exclusions(

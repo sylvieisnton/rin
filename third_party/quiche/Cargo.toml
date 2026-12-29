@@ -1,0 +1,36 @@
+[package]
+name = "svipall-quic"
+version = "2.11.0"
+edition = "2021"
+license = "BSD-2-Clause"
+description = "QUIC and HTTP/3: a vendored quiche linked against the btls-sys BoringSSL"
+publish = false
+
+[lib]
+name = "quiche"
+doctest = false
+test = false
+
+[dependencies]
+brotli = { version = "8", default-features = false, features = ["std"] }
+btls-sys = "0.5"
+either = { version = "1.8", default-features = false }
+enum_dispatch = "0.3"
+intrusive-collections = "0.9.5"
+libc = { version = "0.2.76", default-features = false }
+libm = "0.2"
+log = { version = "0.4.20", features = ["std"] }
+octets = { version = "0.3.4", features = ["huffman_hpack"] }
+slab = "0.4"
+smallvec = { version = "1.10", default-features = false, features = ["union"] }
+
+[target."cfg(windows)".dependencies.windows-sys]
+version = "0.59"
+features = ["Win32_Networking_WinSock", "Win32_Security_Cryptography"]
+
+[lints.clippy]
+all = { level = "allow", priority = -1 }
+
+[lints.rust]
+dead_code = "allow"
+unexpected_cfgs = "allow"

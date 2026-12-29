@@ -4,7 +4,9 @@
 
 pub(crate) mod http2;
 mod stream;
+mod webrtc;
 mod websocket;
+mod webtransport;
 
 use std::time::Duration;
 
@@ -22,6 +24,7 @@ pub const DIAL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const SEND_QUEUE_DEPTH: usize = 32;
 const READ_CHUNK_SIZE: usize = 16_384;
+const DATAGRAM_QUEUE_DEPTH: usize = 256;
 
 const RESERVED_HEADERS: [&str; 6] = [
     "connection",
@@ -37,6 +40,8 @@ pub(crate) trait Transport: AsyncRead + AsyncWrite + Send + Unpin {}
 
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Transport for T {}
 
+type Inbound = Result<Vec<u8>, ClientError>;
+
 enum Outbound {
     Record(Vec<u8>),
     Pong,
@@ -47,6 +52,14 @@ pub struct Dialed {
     pub sender: CarrierSender,
     pub receiver: CarrierReceiver,
     pub cover: Option<CompletedCover>,
+    pub datagrams: Option<DatagramLink>,
+}
+
+pub struct DatagramLink {
+    pub sender: mpsc::Sender<Vec<u8>>,
+    pub receiver: mpsc::Receiver<Vec<u8>>,
+    pub send_limit: usize,
+    pub receive_limit: u32,
 }
 
 pub struct CarrierSender {
@@ -103,6 +116,8 @@ enum Source {
     Stream(stream::StreamReceiver),
     WebSocket(websocket::WebSocketReceiver),
     Http2(http2::Http2Receiver),
+    WebTransport(webtransport::WebTransportReceiver),
+    WebRtc(webrtc::WebRtcReceiver),
 }
 
 pub struct CarrierReceiver {
@@ -115,6 +130,8 @@ impl CarrierReceiver {
             Source::Stream(receiver) => receiver.receive().await,
             Source::WebSocket(receiver) => receiver.receive().await,
             Source::Http2(receiver) => receiver.receive().await,
+            Source::WebTransport(receiver) => receiver.receive().await,
+            Source::WebRtc(receiver) => receiver.receive().await,
         }
     }
 
@@ -123,6 +140,8 @@ impl CarrierReceiver {
             Source::Stream(receiver) => receiver.set_limits(limits),
             Source::WebSocket(receiver) => receiver.set_limits(limits),
             Source::Http2(receiver) => receiver.set_limits(limits),
+            Source::WebTransport(receiver) => receiver.set_limits(limits),
+            Source::WebRtc(receiver) => receiver.set_limits(limits),
         }
     }
 }
@@ -149,9 +168,8 @@ async fn dial_selected(
             websocket::dial(config, &trust.endpoint, trust.subprotocol.as_deref(), tls).await
         }
         CarrierKind::Http2 => http2::dial(config, &trust.endpoint, tls).await,
-        carrier @ (CarrierKind::WebTransport | CarrierKind::WebRtc) => {
-            Err(ClientError::UnsupportedCarrier { carrier })
-        }
+        CarrierKind::WebTransport => webtransport::dial(config, &trust.endpoint, tls).await,
+        CarrierKind::WebRtc => webrtc::dial(&trust.endpoint, tls).await,
     }
 }
 
