@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::time::Instant;
 
 use crate::carrier::validate_datagram;
 use crate::crypto::{CryptoError, init_datagram_secret, next_datagram_secret};

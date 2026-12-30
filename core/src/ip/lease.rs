@@ -1,6 +1,8 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::num::NonZeroU64;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::time::Instant;
 
 use crate::error::ErrorCode;
 

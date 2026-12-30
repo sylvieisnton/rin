@@ -22,6 +22,7 @@ pub mod service;
 #[cfg(feature = "crypto")]
 pub mod session;
 pub mod socket;
+mod time;
 pub mod varint;
 
 #[cfg(feature = "crypto")]

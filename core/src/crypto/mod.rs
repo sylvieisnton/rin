@@ -1,14 +1,17 @@
+#[cfg_attr(target_family = "wasm", path = "aead_wasm.rs")]
+mod aead;
 pub(crate) mod json;
 pub mod retry;
 pub mod token;
 
-use aws_lc_rs::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
+use crate::secure::AEAD_TAG_SIZE;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use x25519_dalek::x25519;
 
+pub use aead::AeadKey;
 pub use token::{Token, TokenClaims, TokenError};
 
 pub const LABEL_AUTH: &[u8] = b"rin-auth-v1";
@@ -103,54 +106,13 @@ pub fn ed25519_verify(
         .map_err(|_| CryptoError::InvalidSignature)
 }
 
-pub struct AeadKey(LessSafeKey);
-
-impl AeadKey {
-    pub fn new(key: &[u8; 32]) -> Result<Self, CryptoError> {
-        let key = UnboundKey::new(&CHACHA20_POLY1305, key).map_err(|_| CryptoError::InvalidKey)?;
-        Ok(Self(LessSafeKey::new(key)))
-    }
-
-    pub fn seal_in_place(
-        &self,
-        nonce: &[u8; 12],
-        aad: &[u8],
-        buffer: &mut Vec<u8>,
-        start: usize,
-    ) -> Result<(), CryptoError> {
-        let plaintext = buffer.get_mut(start..).ok_or(CryptoError::Aead)?;
-        let tag = self
-            .0
-            .seal_in_place_separate_tag(
-                Nonce::assume_unique_for_key(*nonce),
-                Aad::from(aad),
-                plaintext,
-            )
-            .map_err(|_| CryptoError::Aead)?;
-        buffer.extend_from_slice(tag.as_ref());
-        Ok(())
-    }
-
-    pub fn open_in_place(
-        &self,
-        nonce: &[u8; 12],
-        aad: &[u8],
-        in_out: &mut [u8],
-    ) -> Result<usize, CryptoError> {
-        self.0
-            .open_in_place(Nonce::assume_unique_for_key(*nonce), Aad::from(aad), in_out)
-            .map(|plaintext| plaintext.len())
-            .map_err(|_| CryptoError::Aead)
-    }
-}
-
 pub fn aead_encrypt(
     key: &[u8; 32],
     nonce: &[u8; 12],
     aad: &[u8],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
-    let mut buffer = Vec::with_capacity(plaintext.len() + CHACHA20_POLY1305.tag_len());
+    let mut buffer = Vec::with_capacity(plaintext.len() + AEAD_TAG_SIZE);
     buffer.extend_from_slice(plaintext);
     AeadKey::new(key)?.seal_in_place(nonce, aad, &mut buffer, 0)?;
     Ok(buffer)

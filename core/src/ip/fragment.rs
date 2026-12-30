@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::time::Instant;
 
 use crate::codec::{ReadError, Reader};
 use crate::error::ErrorCode;

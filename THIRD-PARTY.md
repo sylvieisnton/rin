@@ -8,8 +8,8 @@ project.
 ## Dependency license audit (locked workspace, `0.1.0`)
 
 Audited via `cargo metadata --format-version=1 --locked` across `rin-core`
-(0 dependencies with default features; 9 direct / 76 transitive with `crypto`),
-`rin-client` (15 direct / 268 transitive), and `rin-server` (16 direct / 262
+(0 dependencies with default features; 11 direct / 89 transitive with `crypto`),
+`rin-client` (15 direct / 279 transitive), and `rin-server` (16 direct / 273
 transitive):
 
 - Every direct and transitive Rust crate carries an explicit SPDX license
@@ -28,6 +28,7 @@ transitive):
 | `base64` | 0.22.1 | `MIT OR Apache-2.0` | `rin-core` (`crypto`), `rin-client`, `rin-server` |
 | `brotli-decompressor` | 6.4.2 | `BSD-3-Clause/MIT` | `rin-client` |
 | `btls` | 0.5.6 | `Apache-2.0` | `rin-client`, `rin-server` |
+| `chacha20poly1305` | 0.10.1 | `Apache-2.0 OR MIT` | `rin-core` (`crypto`, WebAssembly) |
 | `ed25519-dalek` | 2.2.0 | `BSD-3-Clause` | `rin-core` (`crypto`) |
 | `flate2` | 1.2.0 | `MIT OR Apache-2.0` | `rin-client` |
 | `hkdf` | 0.12.4 | `MIT OR Apache-2.0` | `rin-core` (`crypto`) |
@@ -48,6 +49,7 @@ transitive):
 | `tokio` | 1.55.1 | `MIT` | `rin-client`, `rin-server` |
 | `tokio-btls` | 0.5.6 | `MIT OR Apache-2.0` | `rin-client`, `rin-server` |
 | `tun-rs` | 2.8.21 | `Apache-2.0` | `rin-client`, `rin-server` |
+| `web-time` | 1.1.0 | `MIT OR Apache-2.0` | `rin-core` (`crypto`, WebAssembly) |
 | `x25519-dalek` | 2.0.1 | `BSD-3-Clause` | `rin-core` (`crypto`) |
 
 ### Bundled native libraries and multi-license transitive crates

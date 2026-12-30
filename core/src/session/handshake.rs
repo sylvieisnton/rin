@@ -1,4 +1,6 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::time::Instant;
 
 use super::ClientAuth;
 use crate::auth::{RetryPolicy, ServerAuthConfig};
