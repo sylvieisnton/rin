@@ -62,6 +62,11 @@ pub(super) enum Command {
         kind: FlowKind,
         reply: oneshot::Sender<Result<Registered, ClientError>>,
     },
+    UpdateIpDatagramLimit {
+        flow_id: u64,
+        max_datagram_size: Option<u32>,
+        reply: oneshot::Sender<Result<usize, ClientError>>,
+    },
     Retire {
         flow_id: u64,
     },
@@ -565,6 +570,14 @@ impl Driver {
                     self.retire(flow_id);
                 }
             }
+            Command::UpdateIpDatagramLimit {
+                flow_id,
+                max_datagram_size,
+                reply,
+            } => {
+                let updated = self.update_ip_datagram_limit(flow_id, max_datagram_size);
+                let _ = reply.send(updated);
+            }
             Command::Retire { flow_id } => self.retire(flow_id),
             Command::Close => {}
         }
@@ -609,6 +622,20 @@ impl Driver {
             payload_limit,
             incoming,
         })
+    }
+
+    fn update_ip_datagram_limit(
+        &mut self,
+        flow_id: u64,
+        max_datagram_size: Option<u32>,
+    ) -> Result<usize, ClientError> {
+        self.session
+            .update_ip_datagram_limit(flow_id, max_datagram_size)?;
+        self.session
+            .datagram_payload_limit(flow_id)
+            .and_then(|limit| limit.checked_sub(GENERATION_HEADROOM))
+            .filter(|limit| *limit > 0)
+            .ok_or(ClientError::DatagramTunnelUnavailable)
     }
 
     fn retire(&mut self, flow_id: u64) {

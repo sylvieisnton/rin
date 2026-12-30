@@ -61,9 +61,9 @@ A stream opens on the first `DATA` frame for its ID and closes when both directi
 | Half-Closed (Remote) | yes | no | FIN or RESET_STREAM sent: Closed |
 | Closed | no | no | Terminal |
 
-On a unidirectional stream, the absent direction is closed from the start. `RESET_STREAM` affects only its sender's direction. Sending `DATA` on a closed send direction is `STREAM_STATE_ERROR`. If receive state is still retained following a reset, `DATA` in the reset direction is discarded without charging more credit and MUST NOT exceed the declared final size. `STOP_SENDING` asks the peer to stop sending in that direction, and the peer MUST answer with `RESET_STREAM` unless its send direction is already closed.
+On a unidirectional stream, the absent direction is closed from the start. `RESET_STREAM` affects only its sender's direction. Sending or receiving `DATA` on a closed or reset direction is `STREAM_STATE_ERROR`. `STOP_SENDING` asks the peer to stop sending in that direction, and the peer MUST answer with `RESET_STREAM` unless its send direction is already closed; in-flight `DATA` received after sending `STOP_SENDING` and before the peer's `RESET_STREAM` arrives still consumes flow-control credit and may be discarded locally.
 
-An endpoint MAY discard the state of a stream once both of its directions are closed. Because stream IDs are never reused, it still recognises the ID as closed. `RESET_STREAM`, `STOP_SENDING` and `MAX_STREAM_DATA` frames that arrive for such a stream may have crossed the close in flight and are ignored, provided the frame is valid for the stream's direction. `DATA` for such a stream is `STREAM_STATE_ERROR`.
+An endpoint MAY discard the state of a stream once both of its directions are closed. Because stream IDs are never reused, it still recognises the ID as closed. `RESET_STREAM`, `STOP_SENDING`, `MAX_STREAM_DATA`, `STREAM_PRIORITY`, and `STREAM_DATA_BLOCKED` frames that arrive for such a stream may have crossed the close in flight and are ignored, provided the frame is valid for the stream's direction. `DATA` for such a stream is `STREAM_STATE_ERROR`.
 
 ## 7.3 Core frames
 
@@ -85,6 +85,8 @@ An endpoint MAY discard the state of a stream once both of its directions are cl
 
 Connection-level frames MUST use `stream_id = 0`, and the value is ignored. Stream frames MUST carry the stream ID they affect. `direction` is 0 for bidirectional and 1 for unidirectional. `urgency` is 0 to 7 (lower is more urgent), and `incremental` is 0 or 1.
 
+An endpoint receiving a `PING` without the `ACK` flag MUST reply with a `PING` carrying the `ACK` flag and the same `nonce`; it MUST NOT reply to a `PING` with `ACK` set. `DATA_BLOCKED` and `STREAM_DATA_BLOCKED` are advisory signals that the sender is blocked at `limit`; on receipt, a receiver with ungranted consumed credit SHOULD flush a `MAX_DATA` or `MAX_STREAM_DATA` update.
+
 `PADDING` sits inside the AEAD record, so it is authenticated. It consumes carrier bandwidth, not flow-control credit.
 
 ## 7.4 Flow control
@@ -92,9 +94,9 @@ Connection-level frames MUST use `stream_id = 0`, and the value is ignored. Stre
 Flow control is byte-based and applies only to `DATA` payload bytes, not frame headers or padding. Each endpoint advertises:
 - A connection receive window (`initial_max_data`)
 - A per-stream receive window (`initial_max_stream_data`)
-- Stream-count limits (`initial_max_streams_bidi`, `initial_max_streams_uni`)
+- Concurrent open-stream limits (`initial_max_streams_bidi`, `initial_max_streams_uni`)
 
-A sender MUST NOT send `DATA` past either the connection or stream credit. The receiver grants more credit with additive `MAX_DATA` and `MAX_STREAM_DATA` increments, and a limit never decreases. A receiver MUST reserve buffer capacity before granting credit.
+A sender MUST NOT send `DATA` past either the connection or stream credit. The receiver grants more credit with additive `MAX_DATA` and `MAX_STREAM_DATA` increments, and a limit never decreases. A receiver MUST reserve buffer capacity before granting credit. Closing a stream frees a concurrent stream slot; `MAX_STREAMS` monotonically raises the concurrent open-stream limit for that direction by `increment` (at most 2^20 total; exceeding 2^20 is `FLOW_CONTROL_ERROR`).
 
 Throughput is at most one window per round trip, so a receiver SHOULD keep both windows at least as large as the bandwidth-delay product it intends to sustain. At 20 Gbit/s that is 25 MB at 10 ms and 250 MB at 100 ms. The initial windows MAY be small, and a receiver MAY enlarge a window at any time by granting more than was consumed, within its memory budget. The connection window bounds the sum of all streams.
 

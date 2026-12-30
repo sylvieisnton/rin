@@ -335,16 +335,20 @@ pub async fn run_tunnel(
 
     let ended = async {
         join_groups(&lease, &vpn.groups, &mut sender).await?;
-        let (uplink, datagram_receiver) = match datagrams {
-            Some((datagram_sender, datagram_receiver)) => (
-                pump::Uplink::Datagrams(datagram_sender),
-                Some(datagram_receiver),
-            ),
-            None => (pump::Uplink::Capsules(&mut sender), None),
+        let (uplink, datagram_receiver, datagram_limit) = match datagrams {
+            Some((datagram_sender, datagram_receiver)) => {
+                let limit = datagram_sender.limit_handle();
+                (
+                    pump::Uplink::Datagrams(datagram_sender),
+                    Some(datagram_receiver),
+                    Some((flow_id, limit)),
+                )
+            }
+            None => (pump::Uplink::Capsules(&mut sender), None, None),
         };
         tokio::select! {
             ended = pump::uplink(&tun, &lease, uplink) => ended,
-            ended = pump::downlink(&tun, &lease, &mut receiver) => ended,
+            ended = pump::downlink(&tun, &lease, &mut receiver, session, datagram_limit) => ended,
             ended = pump::datagram_downlink(&tun, &lease, datagram_receiver) => ended,
             ended = pump::refresh_exclusions(&lease, &vpn.excluded_domains) => ended,
             ended = pump::expiry(&lease) => ended,

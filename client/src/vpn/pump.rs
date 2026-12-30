@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use rin_core::{Capsule, CapsuleReader, IpFragmenter, IpReassembler, LeaseError};
 
 use crate::error::ClientError;
 use crate::services::ServiceReceiver;
-use crate::session::{DatagramReceiver, DatagramSender, StreamSender};
+use crate::session::{DatagramReceiver, DatagramSender, SessionHandle, StreamSender};
 use crate::vpn::control::{Lease, unix_time};
 use crate::vpn::dns::resolve_domains;
 use crate::vpn::tun::{ReceiveBatch, SendBatch, Tun};
@@ -95,6 +97,8 @@ pub(super) async fn downlink(
     tun: &Tun,
     lease: &RefCell<Lease>,
     receiver: &mut ServiceReceiver,
+    session: &SessionHandle,
+    datagram_limit: Option<(u64, Arc<AtomicUsize>)>,
 ) -> Result<(), ClientError> {
     let (delivery, mtu) = {
         let lease = lease.borrow();
@@ -113,7 +117,15 @@ pub(super) async fn downlink(
                 }
                 Ok(Some(Capsule::Control(control))) => {
                     flush(tun, lease, &mut batch).await;
+                    let previous = lease.borrow().max_datagram_size();
                     lease.borrow_mut().apply(control)?;
+                    let current = lease.borrow().max_datagram_size();
+                    if current != previous
+                        && let Some((flow_id, limit)) = &datagram_limit
+                    {
+                        let updated = session.update_ip_datagram_limit(*flow_id, current).await?;
+                        limit.store(updated, Ordering::Relaxed);
+                    }
                 }
                 Ok(None) => {}
                 Err(error) if error.is_packet_error() => {

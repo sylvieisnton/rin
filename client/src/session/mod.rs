@@ -80,6 +80,22 @@ impl SessionHandle {
         ))
     }
 
+    pub(crate) async fn update_ip_datagram_limit(
+        &self,
+        flow_id: u64,
+        max_datagram_size: Option<u32>,
+    ) -> Result<usize, ClientError> {
+        let (reply, updated) = oneshot::channel();
+        self.commands
+            .send(Command::UpdateIpDatagramLimit {
+                flow_id,
+                max_datagram_size,
+                reply,
+            })
+            .map_err(|_| ClientError::SessionClosed)?;
+        updated.await.map_err(|_| ClientError::SessionClosed)?
+    }
+
     pub(crate) async fn draining(&self) {
         let mut draining = self.draining.clone();
         if draining.wait_for(|draining| *draining).await.is_err() {

@@ -1,5 +1,5 @@
 use base64::Engine;
-use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -112,10 +112,7 @@ pub fn confirmation_thumbprint(client_public: &[u8; 32]) -> String {
 }
 
 fn decode_base64url(input: &str) -> Option<Vec<u8>> {
-    URL_SAFE_NO_PAD
-        .decode(input)
-        .or_else(|_| URL_SAFE.decode(input))
-        .ok()
+    URL_SAFE_NO_PAD.decode(input).ok()
 }
 
 #[derive(Debug, Clone, PartialEq)]

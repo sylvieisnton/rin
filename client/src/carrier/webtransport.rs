@@ -26,7 +26,7 @@ const ADDRESS_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_LINGER: Duration = Duration::from_millis(500);
 const MAX_PACKET_SIZE: usize = 65_535;
 const MAX_SEND_PACKET_SIZE: usize = 1350;
-const MAX_DATAGRAM_RECORD_SIZE: u32 = 1472;
+const MAX_DATAGRAM_RECORD_SIZE: u32 = 1400;
 
 const SETTINGS_ENABLE_WEBTRANSPORT: u64 = 0x2b603742;
 const CONNECT_STREAM: u64 = 0;
@@ -243,7 +243,11 @@ async fn request_session(
         quic.step().await?;
         drain_events(quic, &mut http)?;
     }
-    if !http.extended_connect_enabled_by_peer() || !http.dgram_enabled_by_peer(&quic.connection) {
+    let webtransport_enabled = http.extended_connect_enabled_by_peer()
+        || http
+            .peer_settings_raw()
+            .is_some_and(|settings| settings.contains(&(SETTINGS_ENABLE_WEBTRANSPORT, 1)));
+    if !webtransport_enabled || !http.dgram_enabled_by_peer(&quic.connection) {
         return Err(ClientError::WebTransportUnavailable);
     }
 

@@ -17,7 +17,7 @@ The `params` field of the client and server hellos are TLV sequences. The client
 | 0x08 | FEATURE_BITS | u64 | both |
 | 0x09 | SERVER_NAME | string | server |
 | 0x0b | SERVICE | service advertisement | server |
-| 0x0c | EXTENSION | extension advertisement | server |
+| 0x0c | EXTENSION | extension advertisement | both |
 | 0x0d | AUTH_METHOD | `method:u8 \| required:u8` | server |
 | 0x0e | SERVER_TIME | u64 Unix seconds | server |
 | 0x0f | PROFILE | `count:varint \| count * {id:u8, padding:u8, timing:u8}` | client |

@@ -10,6 +10,8 @@ pub use self::event::{MuxError, MuxEvent};
 pub use self::stream::{Priority, RecvState, Role, SendState, StreamId, StreamState};
 use self::stream::{kind_index, stream_kind};
 
+const MAX_STREAMS_LIMIT: u64 = 1 << 20;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MuxLimits {
     pub max_streams_bidi: u64,
@@ -302,10 +304,10 @@ impl Mux {
     pub fn grant_streams(&mut self, direction: Direction, increment: u64) -> Result<u64, MuxError> {
         match direction {
             Direction::Bidirectional => {
-                add_limit(&mut self.recv_max_streams_bidi, increment, None)?
+                add_stream_limit(&mut self.recv_max_streams_bidi, increment)?
             }
             Direction::Unidirectional => {
-                add_limit(&mut self.recv_max_streams_uni, increment, None)?
+                add_stream_limit(&mut self.recv_max_streams_uni, increment)?
             }
         }
         Ok(increment)
@@ -376,10 +378,10 @@ impl Mux {
             } => {
                 match direction {
                     Direction::Bidirectional => {
-                        add_limit(&mut self.send_max_streams_bidi, increment, None)?
+                        add_stream_limit(&mut self.send_max_streams_bidi, increment)?
                     }
                     Direction::Unidirectional => {
-                        add_limit(&mut self.send_max_streams_uni, increment, None)?
+                        add_stream_limit(&mut self.send_max_streams_uni, increment)?
                     }
                 }
                 Ok(MuxEvent::MaxStreams {
@@ -475,7 +477,6 @@ impl Mux {
             opened = true;
         }
         let len = usize_to_u64(payload.len(), Some(stream_id))?;
-        let mut ignored = false;
         {
             let stream = self
                 .streams
@@ -485,61 +486,41 @@ impl Mux {
                 .recv
                 .as_mut()
                 .ok_or(MuxError::StreamState { stream_id })?;
+            if recv.reset || recv.finished {
+                return Err(MuxError::StreamState { stream_id });
+            }
             let end = recv
                 .received
                 .checked_add(len)
                 .ok_or(MuxError::FlowControl {
                     stream_id: Some(stream_id),
                 })?;
-            if let Some(final_size) = recv.final_size {
-                if end > final_size || (fin && end != final_size) {
-                    return Err(MuxError::FinalSize {
-                        stream_id,
-                        expected: final_size,
-                        actual: end,
-                    });
-                }
-                if recv.reset {
-                    recv.received = end;
-                    ignored = true;
-                } else if recv.finished {
-                    return Err(MuxError::StreamState { stream_id });
-                }
+            if end > recv.max_data {
+                return Err(MuxError::FlowControl {
+                    stream_id: Some(stream_id),
+                });
             }
-            if !ignored {
-                if end > recv.max_data {
-                    return Err(MuxError::FlowControl {
-                        stream_id: Some(stream_id),
-                    });
-                }
-                let connection_end = self
-                    .recv_data_used
-                    .checked_add(len)
-                    .ok_or(MuxError::FlowControl { stream_id: None })?;
-                if connection_end > self.recv_max_data {
-                    return Err(MuxError::FlowControl { stream_id: None });
-                }
-                recv.received = end;
-                self.recv_data_used = connection_end;
-                if fin {
-                    recv.final_size = Some(end);
-                    recv.finished = true;
-                }
+            let connection_end = self
+                .recv_data_used
+                .checked_add(len)
+                .ok_or(MuxError::FlowControl { stream_id: None })?;
+            if connection_end > self.recv_max_data {
+                return Err(MuxError::FlowControl { stream_id: None });
+            }
+            recv.received = end;
+            self.recv_data_used = connection_end;
+            if fin {
+                recv.final_size = Some(end);
+                recv.finished = true;
             }
         }
-        if !ignored {
-            self.mark_closed_if_done(stream_id);
-        }
-        if ignored {
-            Ok(MuxEvent::Ignored)
-        } else {
-            Ok(MuxEvent::Data {
-                stream_id,
-                fin,
-                payload,
-                opened,
-            })
-        }
+        self.mark_closed_if_done(stream_id);
+        Ok(MuxEvent::Data {
+            stream_id,
+            fin,
+            payload,
+            opened,
+        })
     }
 
     fn receive_reset(
@@ -706,6 +687,17 @@ fn add_limit(limit: &mut u64, increment: u64, stream_id: Option<StreamId>) -> Re
         .ok_or(MuxError::FlowControl { stream_id })?;
     if next > crate::varint::MAX {
         return Err(MuxError::FlowControl { stream_id });
+    }
+    *limit = next;
+    Ok(())
+}
+
+fn add_stream_limit(limit: &mut u64, increment: u64) -> Result<(), MuxError> {
+    let next = limit
+        .checked_add(increment)
+        .ok_or(MuxError::FlowControl { stream_id: None })?;
+    if next > MAX_STREAMS_LIMIT {
+        return Err(MuxError::FlowControl { stream_id: None });
     }
     *limit = next;
     Ok(())

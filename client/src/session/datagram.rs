@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Rin contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use tokio::sync::mpsc;
 
 use super::driver::Command;
@@ -23,13 +26,17 @@ pub(super) struct Registered {
 
 pub struct DatagramSender {
     flow_id: u64,
-    payload_limit: usize,
+    payload_limit: Arc<AtomicUsize>,
     outgoing: mpsc::Sender<Outgoing>,
 }
 
 impl DatagramSender {
-    pub const fn payload_limit(&self) -> usize {
-        self.payload_limit
+    pub fn payload_limit(&self) -> usize {
+        self.payload_limit.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn limit_handle(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.payload_limit)
     }
 
     pub fn send(&self, payload: Vec<u8>) {
@@ -72,7 +79,7 @@ pub(super) fn flow(
 ) -> (DatagramSender, DatagramReceiver) {
     let sender = DatagramSender {
         flow_id,
-        payload_limit: registered.payload_limit,
+        payload_limit: Arc::new(AtomicUsize::new(registered.payload_limit)),
         outgoing,
     };
     let receiver = DatagramReceiver {

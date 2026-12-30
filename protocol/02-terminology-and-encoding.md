@@ -27,7 +27,7 @@ Fixed-width integers are unsigned and big endian.
 
 ## 2.3 Variable length data
 
-`bytes` means `length:varint | contents:length`. Strings are UTF-8 `bytes` unless an ASCII grammar is specified. Lengths count encoded bytes, not characters. Adjacent fields are concatenated with no padding or alignment.
+`bytes` means `length:varint | contents:length`. Strings are UTF-8 `bytes` unless an ASCII grammar is specified; when a TLV's entire value is a single `string`, the UTF-8 bytes fill the TLV `value` directly with no inner length varint. Lengths count encoded bytes, not characters. Adjacent fields are concatenated with no padding or alignment.
 
 A `TLV` sequence is a concatenation of
 
@@ -54,7 +54,7 @@ Unknown TLV types are ignored unless a `REQUIRE` TLV lists them as REQUIRED. A `
 | Routes | 256 |
 | Addresses per family per lease | 8 |
 | RIN reassembly per flow | 64 packets or 1 MiB |
-| Concurrent streams | Negotiated, default 100 |
+| Concurrent streams | Negotiated (default 100 bidi, 4 uni; max 2^20) |
 
 Smaller limits still apply. A record MUST fit in one carrier message on message carriers.
 

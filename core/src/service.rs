@@ -8,7 +8,7 @@ pub use crate::ip::IpGroup;
 pub const MAX_REQUEST_SIZE: usize = 16_384;
 pub const MAX_EARLY_DATA_SIZE: usize = 16_384;
 pub const MAX_DETAIL_SIZE: usize = 1024;
-pub const MAX_UDP_PAYLOAD_SIZE: usize = 65_535;
+pub const MAX_UDP_PAYLOAD_SIZE: usize = 65_527;
 
 pub const IP_PARAM_REQUIRE: u64 = 0x00;
 pub const IP_PARAM_LEASE: u64 = 0x01;

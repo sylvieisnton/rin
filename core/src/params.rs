@@ -427,7 +427,6 @@ impl<'a> SessionParams<'a> {
         self.entries.iter().find_map(|param| match param.ty() {
             TYPE_SERVER_NAME
             | TYPE_SERVICE
-            | TYPE_EXTENSION
             | TYPE_AUTH_METHOD
             | TYPE_SERVER_TIME
             | TYPE_PROFILE_SELECTED => Some(param.ty()),

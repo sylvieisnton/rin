@@ -33,7 +33,7 @@ This section targets censors that block by destination, protocol fingerprint, or
 | --- | --- | --- | --- |
 | 0 | `none` | any | Unprofiled Rin records |
 | 1 | `https-ws` | WebSocket over TLS | HTTP/1.1 upgrade on a normal path, padded records |
-| 2 | `h2-stream` | HTTP/2 over TLS | HTTP/2 CONNECT/POST stream |
+| 2 | `h2-stream` | HTTP/2 over TLS | HTTP/2 POST stream |
 | 3 | `quic-webtransport` | WebTransport | HTTP/3 CONNECT, QUIC datagrams for IP/UDP |
 | 4-31 | reserved | | Future standard profiles |
 | 32-255 | private | | Deployment-defined, not interoperable by default |
@@ -77,7 +77,7 @@ For profiles that imitate an existing protocol, the session starts with a cover 
     - Only then does the client send its first Rin record.
     - A browser client SHOULD use a browser-consistent header set and MUST NOT claim a user agent it cannot plausibly be. Header order, casing, and OPTIONAL headers are configured per profile to match the claimed stack.
 - `h2-stream`
-    - The carrier is a TLS connection with ALPN `h2`, a valid HTTP/2 connection preface and SETTINGS frame, and one CONNECT or POST stream. Rin records ride in the request body, and the server sends valid HTTP/2 response headers before Rin records.
+    - The carrier is a TLS connection with ALPN `h2`, a valid HTTP/2 connection preface and SETTINGS frame, and one POST stream (section 11.6). Rin records ride in the request body, and the server sends valid HTTP/2 response headers before Rin records.
 - `quic-webtransport`
     - An HTTP/3 CONNECT to the configured path carries the Rin stream, and QUIC datagrams carry Rin datagrams. This is the ordinary WebTransport mapping on a normal path with no Rin-specific URL.
 

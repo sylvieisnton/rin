@@ -97,14 +97,14 @@ The zero nonce is safe because `auth_key` is unique per fresh `client_eph` and `
 
 The server verifies, in order:
 1. `server_key_id` matches its identity key.
-2. `auth_ct` decrypts with `CH_prefix` as AAD.
-3. The token signature is valid and the token has not expired.
-4. `aud` matches the server's configured audience.
-5. `cnf` is present and equals `SHA-256(client_pub)`.
-6. `client_sig` verifies over the reconstructed `signed_data`.
-7. Any retry cookie is valid.
+2. Any retry cookie requirement is satisfied (for all authentication methods): when `RETRY` is enabled, `cookie` MUST be present and valid; when `RETRY` is not enabled, `cookie` MUST be empty and `retry_nonce` MUST be all zero.
+3. For `auth_method = 1`, `auth_ct` decrypts with `CH_prefix` as AAD.
+4. The token signature is valid and the token has not expired.
+5. `aud` matches the server's configured audience.
+6. `cnf` is present and equals `base64url-unpadded(SHA-256(client_pub))`.
+7. `client_sig` verifies over the reconstructed `signed_data`.
 
-Any failure returns a `SERVER_HELLO` with status `AUTHENTICATION_FAILED` (0x11). The server MUST NOT distinguish decryption failure, unknown token, expired token, or bad signature in its response.
+Any failure returns a `SERVER_HELLO` with status `AUTHENTICATION_FAILED` (0x11), or closes the carrier. The server MUST NOT distinguish decryption failure, unknown token, expired token, or bad signature in its response.
 
 For `auth_method = 0`, `auth_ct` is empty and the server accepts only if its policy permits anonymous access. For `auth_method = 2`, a PAKE extension defines `auth_ct`. Version 1 does not define one.
 
@@ -120,13 +120,13 @@ params:bytes                  TLV sequence (section 8.1)
 server_sig:64                 Ed25519 signature
 ```
 
-The server signature is:
+The server selects the highest mutual version in `[version_min, version_max]`, or answers with `VERSION_NEGOTIATION_FAILED` (0x0a). The server signature is:
 
 ```text
 signed_data = "rin-sh-v1" || SHA-256(CH) || SH_prefix
 ```
 
-`SH_prefix` is every byte of `SERVER_HELLO` before `server_sig`. The client MUST verify this signature with the trusted server identity key before using any server key. On nonzero status, `server_eph` MUST be 32 zero bytes, the client MUST NOT derive keys or send further records, and the server closes the carrier after sending the record.
+`SH_prefix` is every byte of `SERVER_HELLO` before `server_sig`. The client MUST verify this signature with the trusted server identity key before using any server key, and on status 0 MUST verify that `version` lies in `[version_min, version_max]` and `cipher_suite` matches its offer. On nonzero status, `server_eph` MUST be 32 zero bytes, the client MUST NOT derive keys or send further records, and the server closes the carrier after sending the record.
 
 ### 6.3.4 RETRY
 
@@ -138,7 +138,7 @@ cookie:bytes
 server_sig:64
 ```
 
-The signature input is `"rin-retry-v1" || retry_nonce || cookie`, verified by the client with the server identity key. The cookie is opaque to the client and is an HMAC over the client address, retry nonce, and a short timestamp keyed by a server secret. The client retries with a fresh `CLIENT_HELLO` containing the nonce and cookie. If the client cannot verify the `RETRY` signature, it MUST close the session rather than resend.
+The signature input is `"rin-retry-v1" || retry_nonce || cookie`, where `cookie` is the raw cookie content bytes without its length varint, verified by the client with the server identity key. The cookie is opaque to the client and is an HMAC over the client address, retry nonce, and a short timestamp keyed by a server secret. The client retries with a fresh `CLIENT_HELLO` containing the nonce and cookie. If the client cannot verify the `RETRY` signature, it MUST close the session rather than resend.
 
 ## 6.4 Tokens
 
@@ -148,7 +148,7 @@ A token is:
 base64url-unpadded(header) "." base64url-unpadded(payload) "." base64url-unpadded(sig)
 ```
 
-The signature is Ed25519 over the ASCII bytes `header_b64 "." payload_b64`. The header is a JSON object with `alg` = `EdDSA` and `typ` = `RIN`, with no other members allowed. The payload is a JSON object of at most 4096 bytes, rejecting duplicate keys and trailing data.
+The signature is Ed25519 over the ASCII bytes `header_b64 "." payload_b64`. The encoded token is at most 4096 bytes. The header is a JSON object with `alg` = `EdDSA` and `typ` = `RIN`, with no other members allowed. The payload is a JSON object, rejecting duplicate keys and trailing data.
 
 | Claim | Type | Meaning |
 | --- | --- | --- |
@@ -159,7 +159,7 @@ The signature is Ed25519 over the ASCII bytes `header_b64 "." payload_b64`. The 
 | `nbf` | integer | OPTIONAL not-before seconds |
 | `iat` | integer | OPTIONAL issued-at seconds |
 | `jti` | string | OPTIONAL unique token ID for revocation |
-| `cnf` | string | REQUIRED for token auth: `base64url(SHA-256(client public key))` |
+| `cnf` | string | REQUIRED for token auth: `base64url-unpadded(SHA-256(client public key))` |
 | `allow` | array of strings | OPTIONAL socket destination rules |
 | `ip` | array of strings | OPTIONAL exact IP lease names |
 | `ext` | object | OPTIONAL extension name to version or version list |

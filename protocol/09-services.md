@@ -14,7 +14,7 @@ The server answers on the same stream:
 ```text
 status:u8          0 = OK, 1 = ERROR
 code:varint        0 on OK, otherwise an error code
-detail:bytes       UTF-8 diagnostic
+detail:bytes       UTF-8 diagnostic, at most 1024 bytes
 ```
 
 On OK, service-specific bytes follow. On ERROR, the service does not start, and the server sends the response and closes its send direction. The client SHOULD reset the stream after reading an error.
@@ -95,7 +95,7 @@ length:varint
 payload
 ```
 
-On the datagram carrier, the secure datagram header already holds `flow_id` and the payload is the UDP payload. An empty UDP payload is valid. Maximum UDP payload size is 65535 bytes (65507 for IPv4 destinations). The server MAY enforce smaller destination limits, returning `DATAGRAM_TOO_LARGE` or dropping oversized payloads in datagram mode.
+On the datagram carrier, the secure datagram header already holds `flow_id` and the payload is the UDP payload. An empty UDP payload is valid. Maximum UDP payload size is 65527 bytes (65507 for IPv4 destinations). The server MAY enforce smaller destination limits, returning `DATAGRAM_TOO_LARGE` or dropping oversized payloads in datagram mode.
 
 Delivery modes:
 - Auto (0)
@@ -121,9 +121,10 @@ The TLV types are:
 
 | Type | Name | Value |
 | --- | --- | --- |
+| 0x00 | REQUIRE | varint type list |
 | 0x01 | LEASE | string |
 | 0x02 | MTU | u16 requested, 0 = default |
-| 0x03 | DELIVERY | u8: 0 auto, 1 reliable, 2 datagram-only |
+| 0x03 | DELIVERY | u8: 0 auto (default when omitted), 1 reliable, 2 datagram-only |
 | 0x04 | GROUP | requested group with OPTIONAL source filter |
 
 `GROUP` is repeatable, with at most 256 entries (sections 10.3 and 10.7).
@@ -139,7 +140,7 @@ config:bytes       TLV sequence (section 10.3)
 
 ## 9.5 Capabilities
 
-The request is empty. The OK response carries the same TLV sequence the server sent in `SERVER_HELLO`, filtered for the authenticated session. The server sends `FIN` right after the response.
+The request is empty. The OK response payload is the raw TLV sequence (at most 16384 bytes, without an outer length prefix) that the server sent in `SERVER_HELLO`, filtered for the authenticated session. The server sends `FIN` right after the response.
 
 ## 9.6 Extension services
 

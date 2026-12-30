@@ -3,7 +3,7 @@
 ## 11.1 WebSocket
 
 - Subprotocol
-    - `rin/1` by default (under profile 0). The server MUST select the offered subprotocol it is configured for, with no fallback unless explicitly configured. Under profile 1 (`https-ws`), the subprotocol MUST be the profile's generic token (section 5, never `rin/1`) and the server selects that token. The Rin version is negotiated inside the secure channel, not by the subprotocol string.
+    - `rin/1` by default (under profile 0; note `/` is allowed here as a Rin default even though it is outside strict RFC 9110 `tchar`). The server MUST select the offered subprotocol it is configured for, with no fallback unless explicitly configured. Under profile 1 (`https-ws`), the subprotocol MUST be the profile's generic token (section 5, never `rin/1`) and the server selects that token. The Rin version is negotiated inside the secure channel, not by the subprotocol string.
 - Messages
     - Binary messages only. Each binary message holds one Rin record, and text messages are invalid. The record header's `length` MUST equal the message length minus the header bytes. Maximum message size is enforced before allocation.
 - Origin and compression
@@ -21,8 +21,9 @@
 
 ## 11.3 WebRTC
 
-- Data channel 0 (`rin-reliable`) is ordered and reliable, with one Rin record per message.
-- Data channel 1 (`rin-datagram`) is unordered with zero retransmits, with one Rin datagram record per message.
+- Both data channels are pre-negotiated out of band (`negotiated: true`) and carry binary messages only:
+    - Data channel 0 (`rin-reliable`) is ordered and reliable, with one Rin record per message.
+    - Data channel 1 (`rin-datagram`) is unordered with `maxRetransmits: 0`, with one Rin datagram record per message.
 - SCTP message size limits apply, and messages exceeding the negotiated limit are rejected before send.
 - Signaling is deployment-specific. An OPTIONAL HTTP exchange MAY be used: `POST` a complete SDP offer with `Content-Type: application/sdp` to the signaling URL, receiving `201 Created` with a complete SDP answer. The request is at most 16 KiB, has one data-channel media section, and carries at most 64 candidates. ICE-lite with an explicitly configured reachable host candidate is used. No STUN or TURN server is contacted implicitly, and client ICE servers are explicit SDK options.
 - Origin allowlisting and HTTPS for signaling are REQUIRED for browser deployments. Authorization still happens inside Rin.
@@ -36,7 +37,7 @@ The carrier is a byte stream with concatenated records and no extra framing. TLS
 
 Version 1 defines datagrams only over WebTransport QUIC datagrams and WebRTC's unreliable data channel, both of which are congestion controlled by their transport. A raw-UDP datagram carrier would require Rin congestion control and is not defined in version 1. Deployments without a datagram carrier use reliable IP delivery.
 
-An endpoint MUST NOT advertise a `MAX_DATAGRAM_SIZE` larger than its carrier can receive. The reference implementation advertises 1472 over WebTransport and 1200 over WebRTC.
+An endpoint MUST NOT advertise a `MAX_DATAGRAM_SIZE` larger than its carrier can receive. The reference implementation advertises 1400 over WebTransport and 1200 over WebRTC.
 
 ## 11.6 VPN over HTTPS
 

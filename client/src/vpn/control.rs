@@ -38,6 +38,7 @@ pub(super) struct Lease {
     groups: GroupMemberships,
     joined_groups: Vec<IpAddr>,
     configured_groups: Vec<IpAddr>,
+    max_datagram_size: Option<u32>,
     expiry: Option<u64>,
     log: DiagnosticLimiter,
 }
@@ -54,6 +55,7 @@ impl Lease {
             groups: GroupMemberships::default(),
             joined_groups: Vec::new(),
             configured_groups: Vec::new(),
+            max_datagram_size: None,
             expiry: None,
             log: DiagnosticLimiter::new(LOG_INTERVAL_MS),
         };
@@ -67,6 +69,10 @@ impl Lease {
 
     pub(super) const fn delivery(&self) -> IpDelivery {
         self.delivery
+    }
+
+    pub(super) const fn max_datagram_size(&self) -> Option<u32> {
+        self.max_datagram_size
     }
 
     pub(super) const fn expiry(&self) -> Option<u64> {
@@ -172,12 +178,14 @@ impl Lease {
         (self.mtu, self.delivery) = parsed.flow_parameters()?;
         self.assigned.clear();
         self.broadcasts.clear();
+        self.max_datagram_size = None;
         self.expiry = None;
         let mut accepted = Vec::new();
         for entry in parsed.entries() {
             match entry? {
                 IpConfigEntry::Address(prefix) => self.assigned.push(prefix),
                 IpConfigEntry::Broadcast(IpAddr::V4(address)) => self.broadcasts.push(address),
+                IpConfigEntry::MaxDatagramSize(size) => self.max_datagram_size = Some(size),
                 IpConfigEntry::LeaseExpiry(expiry) => self.expiry = Some(expiry),
                 IpConfigEntry::Group(group) => accepted.extend(parse_group(&group)),
                 _ => {}

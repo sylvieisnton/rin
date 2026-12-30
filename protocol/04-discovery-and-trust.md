@@ -5,7 +5,7 @@
 A client that is configured with only a base HTTPS URL fetches `/.well-known/rin` over HTTPS. The response is a UTF-8 JSON object with media type `application/rin-discovery+json`. The exact body bytes are signed by the server identity key.
 
 ```
-Rin-Signature: ed25519=<b64url>
+Rin-Signature: ed25519=<b64url-unpadded>
 ```
 
 The signed input is `"rin-discovery-v1" || body`, where `body` is the exact response body. A client with an established identity verifies the signature before using any document fields. On first contact in origin-authenticated mode, the client extracts the candidate identity from the HTTPS response and checks the signature with that identity before using the document. Redirects are followed only within the same origin and only if the final response is also signed.
@@ -15,8 +15,8 @@ The signed input is `"rin-discovery-v1" || body`, where `body` is the exact resp
   "protocol": "rin/1",
   "name": "Relay",
   "audience": "relay.example",
-  "identity_key": "base64url(32-byte Ed25519 public key)",
-  "token_key": "base64url(32-byte X25519 public key)",
+  "identity_key": "base64url-unpadded(32-byte Ed25519 public key)",
+  "token_key": "base64url-unpadded(32-byte X25519 public key)",
   "sequence": 1,
   "issued_at": 1798500000,
   "expires_at": 1798586400,
@@ -32,7 +32,7 @@ The signed input is `"rin-discovery-v1" || body`, where `body` is the exact resp
 }
 ```
 
-Unknown JSON members are ignored. Duplicates are rejected. Missing `protocol`, `identity_key`, `token_key`, `endpoints`, `sequence`, `issued_at`, or `expires_at` makes the document invalid. `issued_at` and `expires_at` are unsigned Unix seconds, and `issued_at` MUST be less than `expires_at`. A document MUST NOT be used before `issued_at` or at or after `expires_at`.
+Unknown JSON members are ignored. Duplicates are rejected. Missing `protocol`, `audience`, `identity_key`, `token_key`, `endpoints`, `sequence`, `issued_at`, or `expires_at` makes the document invalid. `protocol` MUST equal `"rin/1"`, `audience` MUST be nonempty, and `Rin-Signature`, `identity_key`, and `token_key` use unpadded base64url (RFC 4648). `issued_at` and `expires_at` are unsigned Unix seconds, and `issued_at` MUST be less than `expires_at`. A document MUST NOT be used before `issued_at` or at or after `expires_at`. Optional `name`, `features`, `cipher_suites`, and `max_token_size` fields are informational advertisements; `max_token_size`, when present, MUST be between 1 and 4096.
 
 `endpoints` MUST NOT be empty. Each member maps a carrier name (section 16.13) to a URL for an encrypted carrier:
 

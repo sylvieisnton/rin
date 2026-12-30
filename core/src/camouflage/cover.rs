@@ -101,7 +101,7 @@ impl<'a> CoverPhase<'a> {
 fn valid_method(profile: ProfileId, method: &str) -> bool {
     match profile {
         ProfileId::HTTPS_WS => method == "GET",
-        ProfileId::H2_STREAM => matches!(method, "CONNECT" | "POST"),
+        ProfileId::H2_STREAM => method == "POST",
         ProfileId::QUIC_WEBTRANSPORT => method == "CONNECT",
         _ => false,
     }

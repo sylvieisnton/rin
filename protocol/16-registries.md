@@ -90,3 +90,17 @@ Timing modes (section 5.7): 0 `none`, 1 `coalesce`, 2 `jitter`, 3 `imitate`, 4 `
 | `http2` | VPN over HTTPS (section 11.6) | `https` |
 | `webtransport` | WebTransport (section 11.2) | `https` |
 | `webrtc` | WebRTC signaling (section 11.3) | `https` |
+
+## 16.14 Cipher suites
+
+| Value | Suite |
+| --- | --- |
+| 0x0001 | X25519 + Ed25519 + HKDF-SHA256 + ChaCha20-Poly1305 (section 6.2) |
+
+All other values are reserved.
+
+## 16.15 IP control messages and group status
+
+Control message types (section 10.4): `0x01` `JOIN_GROUP`, `0x02` `LEAVE_GROUP`, `0x03` `SET_MTU`, `0x04` `CONFIG_UPDATE`, `0x05` `DIAGNOSTIC`, `0x06` `GROUP_STATUS`. All other values are reserved.
+
+`GROUP_STATUS` status values (section 10.4): `0` joined, `1` left, `2` denied, `3` error. All other values are reserved.

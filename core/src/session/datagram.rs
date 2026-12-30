@@ -315,6 +315,31 @@ impl Session {
         }
     }
 
+    pub fn update_ip_datagram_limit(
+        &mut self,
+        flow_id: u64,
+        max_datagram_size: Option<u32>,
+    ) -> Result<(), SessionError> {
+        let datagrams = self.datagrams.as_mut().ok_or(DatagramError::Unavailable)?;
+        let service = datagrams
+            .flows
+            .get(&flow_id)
+            .filter(|flow| flow.service == ServiceId::IP)
+            .ok_or(DatagramError::UnknownFlow)?
+            .service;
+        let limit = max_datagram_size.unwrap_or(u32::MAX);
+        if datagrams.send_budget(flow_id, service, limit) == 0
+            || limit.min(datagrams.receive_limit) as usize
+                <= record_overhead(flow_id, u64::from(datagrams.receive.epoch.generation))
+        {
+            return Err(DatagramError::Unavailable.into());
+        }
+        if let Some(flow) = datagrams.flows.get_mut(&flow_id) {
+            flow.limit = limit;
+        }
+        Ok(())
+    }
+
     pub fn retire_datagram_flow(&mut self, flow_id: u64) -> bool {
         self.datagrams
             .as_mut()

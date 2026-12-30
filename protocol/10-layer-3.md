@@ -25,7 +25,7 @@ Delivery modes:
 - Auto (0)
     - The server picks datagram mode if a datagram carrier exists, the flow can be registered for datagrams, and the effective payload size is at least the flow MTU, otherwise reliable mode. The choice is fixed for the flow, and packets are never split across modes.
 
-The IP stream is bidirectional. `FIN` closes only the sender's direction while the other direction MAY continue until it also sends `FIN`. `RESET` cancels both directions and releases the lease, as does session close. The lease ends at its expiry or the token's `exp`, whichever comes first, at which point the server sends a `DIAGNOSTIC` with `AUTHORIZATION_DENIED` and resets the IP stream with the same code.
+The IP stream is bidirectional. `FIN` closes only the sender's direction while the other direction MAY continue until it also sends `FIN`. `RESET` cancels both directions and releases the lease, as does session close. The lease ends at its expiry or the token's `exp`, whichever comes first: when the lease expires before `exp`, the server sends a `DIAGNOSTIC` with `AUTHORIZATION_DENIED` and resets the IP stream with the same code; when the token's `exp` passes, the server closes the session with `CONNECTION_CLOSE` carrying `AUTHENTICATION_FAILED` (section 6.4), which releases all leases.
 
 The request's `MTU` is 0 or a value allowed by section 10.8. The flow uses the lease's configured MTU, lowered to the requested value when that is nonzero and smaller.
 
@@ -175,7 +175,7 @@ Policy failures drop the packet and MAY send a rate-limited `DIAGNOSTIC` on the 
 
 Multicast receive membership is explicit via `JOIN_GROUP` and `LEAVE_GROUP`, not via client IGMP or MLD packets. The group and any source filter MUST be allowed by lease policy. Membership is capped at 256 groups and lasts for the flow lifetime. Joining authorizes carriage only and does not automatically install upstream routes or proxy IGMP/MLD.
 
-Downlink multicast is delivered only to joined groups and only for sources matching the filter and remote prefixes. Uplink multicast requires an assigned source and a joined or permitted destination group. IGMP and MLD packets from the client are ordinary IP packets, and the relay MUST NOT treat them as authorization.
+Downlink multicast is delivered only to joined groups and only for sources matching the filter and remote prefixes. Uplink multicast requires an assigned source and a joined destination group. IGMP and MLD packets from the client are ordinary IP packets, and the relay MUST NOT treat them as authorization.
 
 IPv4 limited broadcast and directed broadcast are delivered only when a `BROADCAST` TLV is configured, and dropped otherwise. Multicast sources are invalid, and groups never create a direct client-to-client path.
 
@@ -200,7 +200,8 @@ All configured client addresses across leases are reserved. One lease cannot rea
 | Malformed IP packet | Drop, IP_MALFORMED_PACKET diagnostic |
 | Failed reassembly | Drop, REASSEMBLY_FAILED if persistent |
 | Datagram too large | Drop, DATAGRAM_TOO_LARGE |
-| Lease or token expired | Close flow with AUTHORIZATION_DENIED |
+| Lease expired | Reset flow with AUTHORIZATION_DENIED |
+| Token expired | Close session with AUTHENTICATION_FAILED (section 6.4) |
 
 Diagnostics are rate limited and never contain packet payloads or secrets.
 
