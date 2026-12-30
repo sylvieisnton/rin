@@ -1,12 +1,60 @@
 // Copyright (c) 2026 Rin contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use rin_core::{ErrorCode, StreamId};
-use tokio::sync::mpsc;
+use rin_core::{DeliveryMode, ErrorCode, StreamId};
+use tokio::sync::{mpsc, oneshot};
 
 pub(crate) enum Input {
     Data(Vec<u8>),
     Finish,
+}
+
+pub(crate) struct Datagram {
+    pub(crate) flow_id: u64,
+    pub(crate) payload: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FlowKind {
+    Udp(DeliveryMode),
+    Ip,
+}
+
+pub(crate) struct DatagramSender {
+    flow_id: u64,
+    payload_limit: usize,
+    queue: mpsc::Sender<Datagram>,
+}
+
+impl DatagramSender {
+    pub(crate) const fn new(
+        flow_id: u64,
+        payload_limit: usize,
+        queue: mpsc::Sender<Datagram>,
+    ) -> Self {
+        Self {
+            flow_id,
+            payload_limit,
+            queue,
+        }
+    }
+
+    pub(crate) const fn payload_limit(&self) -> usize {
+        self.payload_limit
+    }
+
+    pub(crate) async fn send(&self, payload: Vec<u8>) {
+        let datagram = Datagram {
+            flow_id: self.flow_id,
+            payload,
+        };
+        let _ = self.queue.send(datagram).await;
+    }
+}
+
+pub(crate) struct DatagramFlow {
+    pub(crate) sender: DatagramSender,
+    pub(crate) incoming: mpsc::Receiver<Vec<u8>>,
 }
 
 pub(crate) enum Event {
@@ -16,6 +64,11 @@ pub(crate) enum Event {
     Reject(ErrorCode),
     Abort(ErrorCode),
     Done,
+    Register {
+        flow_id: u64,
+        kind: FlowKind,
+        reply: oneshot::Sender<DatagramFlow>,
+    },
 }
 
 pub(crate) type Events = mpsc::UnboundedSender<(StreamId, Event)>;
@@ -66,6 +119,16 @@ impl Outbound {
     pub(crate) async fn send(&mut self, data: Vec<u8>) -> bool {
         self.emit(Event::Data(data));
         self.acks.recv().await.is_some()
+    }
+
+    pub(crate) async fn register(&self, flow_id: u64, kind: FlowKind) -> Option<DatagramFlow> {
+        let (reply, registered) = oneshot::channel();
+        self.emit(Event::Register {
+            flow_id,
+            kind,
+            reply,
+        });
+        registered.await.ok()
     }
 
     pub(crate) async fn stopped(&mut self) {

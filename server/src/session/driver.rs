@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Rin contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use std::future;
 use std::time::Duration;
 
 use rin_core::{CarrierError, ErrorCode, Session, SessionError, SessionEvent};
@@ -11,6 +12,7 @@ use crate::carrier::{CLOSE_TIMEOUT, CarrierReceiver, CarrierSender};
 use crate::discovery::unix_time;
 use crate::error::ServerError;
 
+use super::datagram::{self, Carrier, DatagramEvent};
 use super::stream::Streams;
 
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -67,6 +69,7 @@ pub(super) struct Driver {
     session: Session,
     sender: CarrierSender,
     receiver: CarrierReceiver,
+    datagrams: Option<Carrier>,
     shutdown: watch::Receiver<bool>,
     streams: Streams,
     outbound: Option<Vec<u8>>,
@@ -81,6 +84,7 @@ impl Driver {
         session: Session,
         sender: CarrierSender,
         receiver: CarrierReceiver,
+        datagrams: Option<Carrier>,
         streams: Streams,
         cover_interval_ms: u32,
         shutdown: watch::Receiver<bool>,
@@ -89,6 +93,7 @@ impl Driver {
             session,
             sender,
             receiver,
+            datagrams,
             shutdown,
             streams,
             outbound: None,
@@ -143,6 +148,9 @@ impl Driver {
                     }
                     Err(error) => Some(Ending::abort(error)),
                 },
+                event = next_datagram(&mut self.datagrams) => {
+                    self.datagram(event).err().map(Ending::failed)
+                }
                 (stream_id, event) = self.streams.event() => self
                     .streams
                     .handle(&mut self.session, stream_id, event)
@@ -204,7 +212,7 @@ impl Driver {
         {
             self.session.pong(nonce)?;
         }
-        self.streams.pump(&self.session);
+        self.streams.pump(&mut self.session);
         if self.outbound.is_none() && self.session.next_send_delay().is_none() {
             self.streams.send_chunk(&mut self.session)?;
         }
@@ -265,6 +273,22 @@ impl Driver {
         Ok(None)
     }
 
+    fn datagram(&mut self, event: DatagramEvent) -> Result<(), SessionError> {
+        match event {
+            DatagramEvent::Received(record) => {
+                if let Some(SessionEvent::Datagram { flow_id, payload }) =
+                    self.session.receive_datagram(&record)?
+                {
+                    self.streams.datagram(flow_id, payload);
+                }
+                Ok(())
+            }
+            DatagramEvent::Queued { permit, datagram } => {
+                datagram::send(&mut self.session, permit, &datagram)
+            }
+        }
+    }
+
     fn go_away(&mut self) -> Result<(), SessionError> {
         self.session.goaway(ErrorCode::SHUTTING_DOWN, &[])?;
         self.drain = Some(Drain {
@@ -293,5 +317,12 @@ impl Driver {
                 .cover_traffic(elapsed, self.streams.is_empty())?;
         }
         Ok(None)
+    }
+}
+
+async fn next_datagram(carrier: &mut Option<Carrier>) -> DatagramEvent {
+    match carrier {
+        Some(carrier) => carrier.event().await,
+        None => future::pending().await,
     }
 }

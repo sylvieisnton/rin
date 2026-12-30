@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use btls::rand::rand_bytes;
-use rin_core::{DEFAULT_RETRY_COOKIE_LIFETIME, RetrySettings, VerifiedClient};
+use rin_core::{
+    DEFAULT_RETRY_COOKIE_LIFETIME, RetrySettings, VerifiedClient, issue_retry_cookie,
+    verify_retry_cookie,
+};
 
 use crate::error::ServerError;
 
@@ -87,6 +90,37 @@ impl Admission {
         }
     }
 
+    pub(crate) fn is_loaded(&self) -> bool {
+        self.handshakes.load(Ordering::Relaxed) >= RETRY_THRESHOLD
+    }
+
+    pub(crate) fn issue_cookie(
+        &self,
+        peer: SocketAddr,
+        binding: &[u8; 32],
+        now: u64,
+    ) -> Option<Vec<u8>> {
+        issue_retry_cookie(&self.retry_secret, &peer_bytes(peer), binding, now).ok()
+    }
+
+    pub(crate) fn verify_cookie(
+        &self,
+        peer: SocketAddr,
+        binding: &[u8; 32],
+        now: u64,
+        cookie: &[u8],
+    ) -> bool {
+        verify_retry_cookie(
+            &self.retry_secret,
+            &peer_bytes(peer),
+            binding,
+            now,
+            DEFAULT_RETRY_COOKIE_LIFETIME,
+            cookie,
+        )
+        .is_ok()
+    }
+
     pub(crate) fn is_revoked(&self, client: &VerifiedClient) -> bool {
         matches!(
             client,
@@ -94,6 +128,15 @@ impl Admission {
                 if claims.json_tid.as_ref().is_some_and(|id| self.revoked.contains(id))
         )
     }
+}
+
+fn peer_bytes(peer: SocketAddr) -> Vec<u8> {
+    let mut bytes = match peer.ip().to_canonical() {
+        IpAddr::V4(address) => address.octets().to_vec(),
+        IpAddr::V6(address) => address.octets().to_vec(),
+    };
+    bytes.extend_from_slice(&peer.port().to_be_bytes());
+    bytes
 }
 
 fn source_address(address: IpAddr) -> IpAddr {

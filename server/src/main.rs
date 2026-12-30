@@ -52,7 +52,7 @@ fn check(path: &Path) -> Result<(), ServerError> {
 
 fn run(path: &Path) -> Result<(), ServerError> {
     let config = Config::load(path)?;
-    let runtime = Builder::new_multi_thread()
+    let runtime = Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(ServerError::Runtime)?;
@@ -64,6 +64,13 @@ fn run(path: &Path) -> Result<(), ServerError> {
         if let Some(address) = relay.stream_addr() {
             println!("listening for direct streams on {address}");
         }
+        if let Some(address) = relay.webtransport_addr() {
+            println!("listening for webtransport on {address}");
+        }
+        if let Some(address) = relay.webrtc_addr() {
+            let ports = relay.webrtc_ports();
+            println!("listening for webrtc on {ports} ports from {address}");
+        }
         relay
             .serve(async move {
                 tokio::select! {
@@ -71,8 +78,7 @@ fn run(path: &Path) -> Result<(), ServerError> {
                     _ = terminate.recv() => {}
                 }
             })
-            .await;
-        Ok(())
+            .await
     })
 }
 

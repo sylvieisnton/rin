@@ -45,6 +45,7 @@ pub enum ServerError {
     Tls(btls::ssl::Error),
     TlsTimeout,
     Http(hyper::Error),
+    Http2(http2::Error),
     Discovery(DiscoveryError),
     MalformedState {
         path: PathBuf,
@@ -57,11 +58,21 @@ pub enum ServerError {
         error: io::Error,
     },
     Runtime(io::Error),
+    Worker(io::Error),
+    Quic(quiche::Error),
+    SteeringWorkers,
+    SteeringMissing {
+        name: &'static str,
+    },
+    SteeringLoad(aya::EbpfError),
+    SteeringMap(aya::maps::MapError),
+    SteeringProgram(aya::programs::ProgramError),
     Session(SessionError),
     Carrier(CarrierError),
     Transport(io::Error),
     CarrierClosed,
     CarrierTimeout,
+    Rtc(Box<str0m::RtcError>),
     WebSocketFrame,
     ParamsEncoding,
     HandshakeTimeout,
@@ -118,6 +129,7 @@ impl fmt::Display for ServerError {
             Self::Tls(error) => write!(formatter, "tls handshake failed: {error}"),
             Self::TlsTimeout => formatter.write_str("tls handshake timed out"),
             Self::Http(error) => write!(formatter, "http connection failed: {error}"),
+            Self::Http2(error) => write!(formatter, "http/2 connection failed: {error}"),
             Self::Discovery(error) => write!(formatter, "discovery document error: {error:?}"),
             Self::MalformedState { path } => {
                 write!(formatter, "malformed discovery state: {}", path.display())
@@ -129,11 +141,31 @@ impl fmt::Display for ServerError {
                 write!(formatter, "cannot listen on {address}: {error}")
             }
             Self::Runtime(error) => write!(formatter, "runtime failed: {error}"),
+            Self::Worker(error) => write!(formatter, "cannot start a worker: {error}"),
+            Self::Quic(error) => write!(formatter, "quic setup failed: {error}"),
+            Self::SteeringWorkers => formatter.write_str("unsupported number of workers"),
+            Self::SteeringMissing { name } => {
+                write!(formatter, "the steering program has no {name}")
+            }
+            Self::SteeringLoad(error) => {
+                formatter.write_str("cannot load the steering program, which needs CAP_BPF: ")?;
+                write_chain(formatter, error)
+            }
+            Self::SteeringMap(error) => {
+                formatter.write_str("steering map failed: ")?;
+                write_chain(formatter, error)
+            }
+            Self::SteeringProgram(error) => {
+                formatter
+                    .write_str("cannot attach the steering program, which needs CAP_NET_ADMIN: ")?;
+                write_chain(formatter, error)
+            }
             Self::Session(error) => write!(formatter, "session error: {error:?}"),
             Self::Carrier(error) => write!(formatter, "carrier error: {error:?}"),
             Self::Transport(error) => write!(formatter, "transport failed: {error}"),
             Self::CarrierClosed => formatter.write_str("carrier closed"),
             Self::CarrierTimeout => formatter.write_str("carrier timed out"),
+            Self::Rtc(error) => write!(formatter, "webrtc failed: {error}"),
             Self::WebSocketFrame => formatter.write_str("invalid websocket frame"),
             Self::ParamsEncoding => formatter.write_str("session parameters cannot be encoded"),
             Self::HandshakeTimeout => formatter.write_str("handshake timed out"),
@@ -155,6 +187,16 @@ impl fmt::Display for ServerError {
 
 impl std::error::Error for ServerError {}
 
+fn write_chain(formatter: &mut fmt::Formatter<'_>, error: &dyn std::error::Error) -> fmt::Result {
+    write!(formatter, "{error}")?;
+    let mut source = error.source();
+    while let Some(cause) = source {
+        write!(formatter, ": {cause}")?;
+        source = cause.source();
+    }
+    Ok(())
+}
+
 impl From<ErrorStack> for ServerError {
     fn from(error: ErrorStack) -> Self {
         Self::TlsSetup(error)
@@ -167,9 +209,21 @@ impl From<btls::ssl::Error> for ServerError {
     }
 }
 
+impl From<quiche::Error> for ServerError {
+    fn from(error: quiche::Error) -> Self {
+        Self::Quic(error)
+    }
+}
+
 impl From<hyper::Error> for ServerError {
     fn from(error: hyper::Error) -> Self {
         Self::Http(error)
+    }
+}
+
+impl From<http2::Error> for ServerError {
+    fn from(error: http2::Error) -> Self {
+        Self::Http2(error)
     }
 }
 

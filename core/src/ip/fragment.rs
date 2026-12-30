@@ -11,8 +11,9 @@ use super::{IpPacket, IpPacketError};
 const FRAGMENT_TYPE: u8 = 0;
 const MAX_REASSEMBLY_PACKETS: usize = 64;
 const MAX_REASSEMBLY_BYTES: usize = 1024 * 1024;
-const MAX_TRACKED_IDS: usize = 4096;
+const MAX_TRACKED_IDS: usize = 1 << 16;
 const REASSEMBLY_TIMEOUT: Duration = Duration::from_secs(5);
+const EXPIRY_GRANULARITY: Duration = Duration::from_millis(100);
 #[cfg(feature = "crypto")]
 pub(crate) const MAX_IP_DATAGRAM_PAYLOAD: usize = u16::MAX as usize
     + 1
@@ -246,6 +247,9 @@ impl IpReassembler {
             );
             true
         });
+        self.next_expiry = self
+            .next_expiry
+            .map(|deadline| deadline.max(now + EXPIRY_GRANULARITY));
     }
 }
 

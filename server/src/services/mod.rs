@@ -11,7 +11,7 @@ use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rin_core::params::FEATURE_UDP_DELIVERY_MODES;
+use rin_core::params::{FEATURE_IP_DATAGRAM, FEATURE_UDP_DELIVERY_MODES};
 use rin_core::service::{MAX_EARLY_DATA_SIZE, MAX_REQUEST_SIZE};
 use rin_core::{
     DeliveryMode, ErrorCode, Host, Protocol, Reader, Response, ResponseStatus, ServiceError,
@@ -27,7 +27,9 @@ use crate::policy::{Access, Egress};
 use ip::IpCall;
 
 pub(crate) use capabilities::Offer;
-pub(crate) use channel::{Event, Events, Inbound, Input, Outbound};
+pub(crate) use channel::{
+    Datagram, DatagramFlow, DatagramSender, Event, Events, FlowKind, Inbound, Input, Outbound,
+};
 
 const MAX_LOOKUPS: usize = 64;
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -70,6 +72,7 @@ pub(crate) struct Context {
     pub(crate) offer: Offer,
     pub(crate) capabilities: Vec<u8>,
     pub(crate) gateway: Option<Arc<Gateway>>,
+    pub(crate) datagrams: bool,
 }
 
 impl Context {
@@ -133,7 +136,7 @@ impl Destination {
 
 pub(crate) enum Call {
     Tcp(Destination),
-    Udp(Destination),
+    Udp(Destination, DeliveryMode),
     Ip(IpCall),
     Capabilities,
 }
@@ -191,15 +194,20 @@ fn parse_call(context: &Context, input: &[u8]) -> Result<Option<(Call, usize)>, 
             {
                 return Err(ErrorCode::INVALID_REQUEST);
             }
-            Ok(ServiceRequest::Ip(request)) => Call::Ip(IpCall::new(&request)?),
+            Ok(ServiceRequest::Ip(request)) => {
+                let datagrams = context.offer.features & FEATURE_IP_DATAGRAM != 0;
+                Call::Ip(IpCall::new(&request, datagrams)?)
+            }
             Ok(ServiceRequest::Udp(request)) => {
                 let negotiated = context.offer.features & FEATURE_UDP_DELIVERY_MODES != 0;
                 match request.delivery {
                     DeliveryMode::Auto => {}
                     DeliveryMode::Reliable if negotiated => {}
+                    DeliveryMode::DatagramOnly if negotiated && context.datagrams => {}
                     _ => return Err(ErrorCode::UNSUPPORTED),
                 }
-                Call::Udp(Destination::new(request.host, request.port)?)
+                let destination = Destination::new(request.host, request.port)?;
+                Call::Udp(destination, request.delivery)
             }
             Ok(_) => return Err(ErrorCode::INVALID_REQUEST),
         };
@@ -235,8 +243,16 @@ pub(crate) async fn serve(
         Call::Tcp(destination) => {
             tcp::serve(&context, &destination, &mut inbound, &mut outbound).await;
         }
-        Call::Udp(destination) => {
-            udp::serve(&context, &destination, flow_id, &mut inbound, &mut outbound).await;
+        Call::Udp(destination, delivery) => {
+            udp::serve(
+                &context,
+                &destination,
+                delivery,
+                flow_id,
+                &mut inbound,
+                &mut outbound,
+            )
+            .await;
         }
         Call::Ip(call) => {
             ip::serve(&context, &call, flow_id, &mut inbound, &mut outbound).await;

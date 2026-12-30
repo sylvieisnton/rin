@@ -1,21 +1,24 @@
 // Copyright (c) 2026 Rin contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use std::convert::Infallible;
 use std::future;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use rin_core::{
-    ErrorCode, MAX_UDP_PAYLOAD_SIZE, Protocol, ResponseStatus, UdpCapsuleReader, UdpResponse,
-    encode_udp_capsule,
+    DeliveryMode, ErrorCode, MAX_UDP_PAYLOAD_SIZE, Protocol, ResponseStatus, UdpCapsuleReader,
+    UdpResponse, encode_udp_capsule,
 };
 use tokio::net::UdpSocket;
+use tokio::sync::mpsc;
 
-use super::{Context, Destination, Inbound, Input, Outbound, response};
+use super::{Context, DatagramSender, Destination, FlowKind, Inbound, Input, Outbound, response};
 
 pub(super) async fn serve(
     context: &Context,
     destination: &Destination,
+    delivery: DeliveryMode,
     flow_id: u64,
     inbound: &mut Inbound,
     outbound: &mut Outbound,
@@ -24,14 +27,26 @@ pub(super) async fn serve(
         Ok(socket) => socket,
         Err(code) => return outbound.reject(code),
     };
+    let flow = if context.datagrams && delivery != DeliveryMode::Reliable {
+        outbound.register(flow_id, FlowKind::Udp(delivery)).await
+    } else {
+        None
+    };
+    if flow.is_none() && delivery == DeliveryMode::DatagramOnly {
+        return outbound.reject(ErrorCode::RESOURCE_LIMIT);
+    }
+    let (datagrams, incoming) = flow.map_or((None, None), |flow| {
+        (Some(flow.sender), Some(flow.incoming))
+    });
     let Ok(opened) = opened_response(flow_id) else {
         return outbound.reject(ErrorCode::INTERNAL);
     };
     outbound.send(opened).await;
 
     let ended = tokio::select! {
-        uploaded = upload(inbound, &socket) => uploaded,
-        code = download(outbound, &socket) => Err(code),
+        uploaded = upload(inbound, &socket, delivery) => uploaded,
+        never = forward_datagrams(incoming, &socket) => match never {},
+        code = download(outbound, &socket, delivery, datagrams) => Err(code),
     };
     match ended {
         Ok(()) => outbound.finish(),
@@ -60,12 +75,31 @@ fn opened_response(flow_id: u64) -> Result<Vec<u8>, ErrorCode> {
     response(ResponseStatus::Ok, ErrorCode::NONE, &payload).map_err(internal)
 }
 
-async fn upload(inbound: &mut Inbound, socket: &UdpSocket) -> Result<(), ErrorCode> {
+async fn forward_datagrams(
+    incoming: Option<mpsc::Receiver<Vec<u8>>>,
+    socket: &UdpSocket,
+) -> Infallible {
+    if let Some(mut incoming) = incoming {
+        while let Some(payload) = incoming.recv().await {
+            let _ = socket.send(&payload).await;
+        }
+    }
+    future::pending().await
+}
+
+async fn upload(
+    inbound: &mut Inbound,
+    socket: &UdpSocket,
+    delivery: DeliveryMode,
+) -> Result<(), ErrorCode> {
     let mut capsules = UdpCapsuleReader::new();
     while let Some(input) = inbound.receive().await {
         match input {
             Input::Data(data) => {
-                let mut rest = &data[..];
+                let mut rest = match delivery {
+                    DeliveryMode::DatagramOnly => &[],
+                    _ => &data[..],
+                };
                 while let Some(payload) = capsules
                     .next_payload(&mut rest)
                     .map_err(|error| error.code().unwrap_or(ErrorCode::INVALID_REQUEST))?
@@ -82,7 +116,12 @@ async fn upload(inbound: &mut Inbound, socket: &UdpSocket) -> Result<(), ErrorCo
     Ok(())
 }
 
-async fn download(outbound: &mut Outbound, socket: &UdpSocket) -> ErrorCode {
+async fn download(
+    outbound: &mut Outbound,
+    socket: &UdpSocket,
+    delivery: DeliveryMode,
+    datagrams: Option<DatagramSender>,
+) -> ErrorCode {
     let mut buffer = vec![0; MAX_UDP_PAYLOAD_SIZE];
     loop {
         let received = tokio::select! {
@@ -94,6 +133,15 @@ async fn download(outbound: &mut Outbound, socket: &UdpSocket) -> ErrorCode {
             Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => continue,
             Err(_) => return ErrorCode::DESTINATION_UNREACHABLE,
         };
+        if let Some(datagrams) = &datagrams
+            && length <= datagrams.payload_limit()
+        {
+            datagrams.send(buffer[..length].to_vec()).await;
+            continue;
+        }
+        if delivery == DeliveryMode::DatagramOnly {
+            continue;
+        }
         let mut capsule = Vec::new();
         if encode_udp_capsule(&buffer[..length], &mut capsule).is_err() {
             return ErrorCode::INTERNAL;

@@ -92,11 +92,15 @@ impl Lease {
         }
     }
 
-    pub(crate) fn configuration(&self, groups: &[IpGroup<'_>]) -> Result<Vec<u8>, ErrorCode> {
+    pub(crate) fn configuration(
+        &self,
+        delivery: IpDelivery,
+        groups: &[IpGroup<'_>],
+    ) -> Result<Vec<u8>, ErrorCode> {
         let config = &self.config;
         let mut entries = vec![
             IpConfigEntry::Mtu(self.mtu),
-            IpConfigEntry::Delivery(IpDelivery::Reliable),
+            IpConfigEntry::Delivery(delivery),
         ];
         entries.extend(self.assigned.iter().copied().map(IpConfigEntry::Address));
         entries.extend(

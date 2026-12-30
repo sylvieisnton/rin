@@ -16,6 +16,7 @@
 - The carrier is one client-initiated bidirectional QUIC stream. The first such stream after session setup carries Rin records, and the server resets any additional bidirectional stream.
 - QUIC datagrams carry Rin datagram records under QUIC's congestion and flow control.
 - Session setup (HTTP/3 CONNECT, origin validation, certificate policy) is outside Rin. Standard WebPKI trust applies unless the deployment uses WebTransport certificate hashes.
+- The relay accepts a session on the path of the `webtransport` endpoint it advertises or on the profile 3 path, and answers any other request with status 404. An `Origin`, when present, MUST be in the allowlist, built as in section 11.1 from the advertised `webtransport` endpoint.
 - QUIC's stream and connection limits remain in force alongside Rin's flow control.
 
 ## 11.3 WebRTC
@@ -25,6 +26,7 @@
 - SCTP message size limits apply, and messages exceeding the negotiated limit are rejected before send.
 - Signaling is deployment-specific. An OPTIONAL HTTP exchange MAY be used: `POST` a complete SDP offer with `Content-Type: application/sdp` to the signaling URL, receiving `201 Created` with a complete SDP answer. The request is at most 16 KiB, has one data-channel media section, and carries at most 64 candidates. ICE-lite with an explicitly configured reachable host candidate is used. No STUN or TURN server is contacted implicitly, and client ICE servers are explicit SDK options.
 - Origin allowlisting and HTTPS for signaling are REQUIRED for browser deployments. Authorization still happens inside Rin.
+- The relay takes offers on the path of the `webrtc` endpoint it advertises. It answers an invalid or oversized offer with status 400, and with 503 when it has no room for another connection. An `Origin`, when present, MUST be in the allowlist, built as in section 11.1 from the advertised `webrtc` endpoint. The UDP port in the answer depends on the worker (section 12.3).
 
 ## 11.4 Direct TLS/TCP
 
@@ -33,6 +35,8 @@ The carrier is a byte stream with concatenated records and no extra framing. TLS
 ## 11.5 Datagram carriers
 
 Version 1 defines datagrams only over WebTransport QUIC datagrams and WebRTC's unreliable data channel, both of which are congestion controlled by their transport. A raw-UDP datagram carrier would require Rin congestion control and is not defined in version 1. Deployments without a datagram carrier use reliable IP delivery.
+
+An endpoint MUST NOT advertise a `MAX_DATAGRAM_SIZE` larger than its carrier can receive. The reference implementation advertises 1472 over WebTransport and 1200 over WebRTC.
 
 ## 11.6 VPN over HTTPS
 
@@ -52,6 +56,8 @@ RIN-SEC protects only the client-to-relay hop. In both IP modes the relay can re
 2. Send POST to the endpoint's authority and path with the request body left open. For an accepted POST, the server MUST send final status 200 with the response body open before waiting for `CLIENT_HELLO`. Neither side MAY buffer the full body before forwarding bytes. Both MUST omit `Content-Length` and `Content-Encoding`. The server MUST reject either header on the request with HTTP 400. The client MUST cancel the HTTP stream (`RST_STREAM` with `CANCEL`) if either header appears in the final response or if the final status is not 200, and MUST NOT follow redirects or replay the POST.
 3. After 200, run section 6 with the token and proof of possession inside RIN-SEC. The client MUST offer only profile 2 and require its authenticated selection (section 5.4). HTTP success grants no IP access.
 4. For passthrough, proceed to section 11.7. For either IP mode, require the negotiated `IP` bit (0x0001) and advertised IP service (section 8). If either is missing, fail locally with `UNSUPPORTED` without opening a service stream. Request the exact granted `LEASE` and `DELIVERY` = `RELIABLE` (1) per section 9.4. This mapping has no datagram carrier, so a datagram-only request fails on the service stream with `UNSUPPORTED` (section 9.1).
+
+The relay accepts this POST on the profile 2 path and on the path of the `http2` endpoint it advertises, both under profile 2, and requires the configured TLS server name. It does not check `Origin` for this mapping, so admission rests on the authentication inside RIN-SEC. It accepts one tunnel per HTTP/2 connection and answers other requests on that connection as ordinary HTTPS requests.
 
 ### 11.6.2 Packet transfer and teardown
 

@@ -23,13 +23,15 @@ Delivery modes:
 - Datagram (2)
     - Packets travel as protected datagrams while the reliable stream stays open for control messages and service lifetime.
 - Auto (0)
-    - The server picks datagram mode if a datagram carrier exists and the negotiated datagram size can fit the MTU, otherwise reliable mode. The choice is fixed for the flow, and packets are never split across modes.
+    - The server picks datagram mode if a datagram carrier exists, the flow can be registered for datagrams, and the effective payload size is at least the flow MTU, otherwise reliable mode. The choice is fixed for the flow, and packets are never split across modes.
 
 The IP stream is bidirectional. `FIN` closes only the sender's direction while the other direction MAY continue until it also sends `FIN`. `RESET` cancels both directions and releases the lease, as does session close. The lease ends at its expiry or the token's `exp`, whichever comes first, at which point the server sends a `DIAGNOSTIC` with `AUTHORIZATION_DENIED` and resets the IP stream with the same code.
 
 The request's `MTU` is 0 or a value allowed by section 10.8. The flow uses the lease's configured MTU, lowered to the requested value when that is nonzero and smaller.
 
-Datagram delivery requires the negotiated `IP` and `IP_DATAGRAM` feature bits, a datagram carrier, and nonzero session datagram limits in both directions. The sender uses the smallest applicable limit: the carrier limit, the peer's session `MAX_DATAGRAM_SIZE`, and the flow's `MAX_DATAGRAM_SIZE` when present. The effective payload size is that limit minus the protected record header and AEAD tag.
+Datagram delivery requires the negotiated `IP` and `IP_DATAGRAM` feature bits, a datagram carrier, and nonzero session datagram limits in both directions. The sender uses the smallest applicable limit: the carrier limit, the peer's session `MAX_DATAGRAM_SIZE`, and the flow's `MAX_DATAGRAM_SIZE` when present. The effective payload size is that limit minus the protected record header and AEAD tag. A sender MAY reserve a few more bytes, because the header grows as the key generation increases.
+
+A request for datagram delivery fails with `UNSUPPORTED` when the session cannot carry datagrams, and with `RESOURCE_LIMIT` when the relay cannot register another datagram flow.
 
 ## 10.3 Configuration TLVs
 

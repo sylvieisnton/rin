@@ -12,8 +12,11 @@ use rin_core::{ErrorCode, MuxError, ResponseStatus, Session, SessionError, Strea
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
 
-use crate::services::{self, Call, Context, Event, Events, Inbound, Input, Outbound, Parsed};
+use crate::services::{
+    self, Call, Context, Datagram, Event, Events, Inbound, Input, Outbound, Parsed,
+};
 
+use super::datagram::Flows;
 use super::{RECEIVE_WINDOW, STREAM_RECEIVE_WINDOW};
 
 const CREDIT_THRESHOLD: u64 = RECEIVE_WINDOW / 4;
@@ -147,10 +150,11 @@ pub(super) struct Streams {
     cursor: Option<StreamId>,
     consumed: u64,
     next_flow_id: u64,
+    datagrams: Flows,
 }
 
 impl Streams {
-    pub(super) fn new(context: Context) -> Self {
+    pub(super) fn new(context: Context, datagrams: Option<mpsc::Sender<Datagram>>) -> Self {
         let (event_sender, events) = mpsc::unbounded_channel();
         Self {
             context: Arc::new(context),
@@ -161,7 +165,12 @@ impl Streams {
             cursor: None,
             consumed: 0,
             next_flow_id: 0,
+            datagrams: Flows::new(datagrams),
         }
+    }
+
+    pub(super) fn datagram(&self, flow_id: u64, payload: Vec<u8>) {
+        self.datagrams.deliver(flow_id, payload);
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -285,12 +294,23 @@ impl Streams {
                 let unused = stream.discard();
                 return self.release(session, unused);
             }
+            Event::Register {
+                flow_id,
+                kind,
+                reply,
+            } => {
+                let registered = self.datagrams.register(session, stream_id, flow_id, kind);
+                if let Some(flow) = registered {
+                    let _ = reply.send(flow);
+                }
+            }
         }
         Ok(())
     }
 
-    pub(super) fn pump(&mut self, session: &Session) {
+    pub(super) fn pump(&mut self, session: &mut Session) {
         while self.tasks.try_join_next().is_some() {}
+        self.datagrams.retire_closed(session);
         self.open.retain(|&stream_id, stream| {
             matches!(stream.receiving, Receiving::Service(_))
                 || !session.is_stream_closed(stream_id)

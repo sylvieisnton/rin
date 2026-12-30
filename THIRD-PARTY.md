@@ -21,6 +21,13 @@ The origin and the Rin changes are recorded in `third_party/quiche/UPSTREAM.md`
 and `third_party/quiche/PATCHES.md`. Binary distributions must reproduce the
 license text in `COPYING`.
 
+## Build-time headers
+
+`server/bpf/steer.c` is compiled with `clang` against the system's libbpf
+headers (`LGPL-2.1 OR BSD-2-Clause`) and Linux user-space API headers
+(`GPL-2.0` with the Linux syscall note). The headers are not part of this
+repository.
+
 This draft is not a completed third-party audit or a list of dependency
 licenses. Do not claim that all dependencies are owned by the project or
 licensed under Rin's terms.

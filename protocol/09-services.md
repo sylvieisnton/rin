@@ -99,11 +99,11 @@ On the datagram carrier, the secure datagram header already holds `flow_id` and 
 
 Delivery modes:
 - Auto (0)
-    - Uses datagrams when a datagram carrier exists and the payload fits, otherwise uses reliable capsules. Reordering is allowed because UDP does not guarantee order.
+    - Uses datagrams when a datagram carrier exists, the flow can be registered for them, and the payload fits, otherwise uses reliable capsules. Reordering is allowed because UDP does not guarantee order.
 - Reliable (1)
     - Reliable capsules only. Incoming datagrams for the flow are ignored.
 - Datagram-only (2)
-    - Datagrams only. Without a datagram carrier, the request fails with `UNSUPPORTED` before DNS or dialing. Oversized payloads are dropped and never sent reliably.
+    - Datagrams only. Without a datagram carrier, the request fails with `UNSUPPORTED` before DNS or dialing. If the relay cannot register another datagram flow, it fails with `RESOURCE_LIMIT`. Oversized payloads are dropped and never sent reliably, and the relay discards capsules received on the stream.
 
 Datagram delivery requires a nonzero `MAX_DATAGRAM_SIZE` from both peers and does not depend on any IP feature bit. Delivery modes 1 and 2 require the negotiated `UDP_DELIVERY_MODES` bit (0x0008).
 

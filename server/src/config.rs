@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use rin_core::{
@@ -33,6 +33,9 @@ pub struct Config {
     pub private_key_file: PathBuf,
     pub discovery: DiscoverySettings,
     pub stream_listen: Option<SocketAddr>,
+    pub webtransport_listen: Option<SocketAddr>,
+    pub webrtc_listen: Option<SocketAddr>,
+    pub webrtc_candidate: Option<IpAddr>,
     pub server_name: Option<String>,
     pub websocket_path: Option<String>,
     pub allowed_origins: Vec<String>,
@@ -64,6 +67,9 @@ struct RawConfig {
     private_key_file: PathBuf,
     discovery: RawDiscoverySettings,
     stream_listen: Option<SocketAddr>,
+    webtransport_listen: Option<SocketAddr>,
+    webrtc_listen: Option<SocketAddr>,
+    webrtc_candidate: Option<IpAddr>,
     server_name: Option<String>,
     websocket_path: Option<String>,
     #[serde(default)]
@@ -160,6 +166,11 @@ impl Config {
                 field: "websocket_path",
             });
         }
+        check_webrtc(
+            raw.webrtc_listen,
+            raw.webrtc_candidate,
+            &raw.discovery.endpoints,
+        )?;
         check_profiles(
             &raw.discovery.profiles,
             raw.server_name.as_deref(),
@@ -182,6 +193,9 @@ impl Config {
             private_key_file: directory.join(raw.private_key_file),
             discovery: raw.discovery.validate(directory)?,
             stream_listen: raw.stream_listen,
+            webtransport_listen: raw.webtransport_listen,
+            webrtc_listen: raw.webrtc_listen,
+            webrtc_candidate: raw.webrtc_candidate,
             server_name: raw.server_name,
             websocket_path: raw.websocket_path,
             allowed_origins: raw.allowed_origins,
@@ -241,36 +255,72 @@ fn parse_destinations(rules: &[String]) -> Result<SocketRules, ServerError> {
     Ok(rules)
 }
 
+fn check_webrtc(
+    listen: Option<SocketAddr>,
+    candidate: Option<IpAddr>,
+    endpoints: &BTreeMap<String, String>,
+) -> Result<(), ServerError> {
+    let invalid = |field| Err(ServerError::InvalidField { field });
+    let (listen, candidate) = match (listen, candidate) {
+        (None, None) => return Ok(()),
+        (Some(listen), Some(candidate)) => (listen, candidate),
+        (None, Some(_)) => return invalid("webrtc_listen"),
+        (Some(_), None) => return invalid("webrtc_candidate"),
+    };
+    if listen.port() == 0 {
+        return invalid("webrtc_listen");
+    }
+    if candidate.is_unspecified()
+        || candidate.is_multicast()
+        || candidate.is_ipv4() != listen.is_ipv4()
+    {
+        return invalid("webrtc_candidate");
+    }
+    if !endpoints.contains_key("webrtc") {
+        return invalid("endpoints");
+    }
+    Ok(())
+}
+
 fn check_profiles(
     profiles: &[RawProfile],
     server_name: Option<&str>,
     websocket_path: Option<&str>,
 ) -> Result<(), ServerError> {
     let invalid = || ServerError::InvalidField { field: "profiles" };
-    let [profile] = profiles else {
-        return if profiles.is_empty() {
-            Ok(())
-        } else {
-            Err(invalid())
-        };
-    };
+    if profiles.is_empty() {
+        return Ok(());
+    }
     let server_name = server_name.ok_or(ServerError::InvalidField {
         field: "server_name",
     })?;
-    if profile.id != ProfileId::HTTPS_WS.get()
-        || profile.path == DISCOVERY_PATH
-        || websocket_path == Some(profile.path.as_str())
-    {
-        return Err(invalid());
+    for profile in profiles {
+        let id = [
+            ProfileId::HTTPS_WS,
+            ProfileId::H2_STREAM,
+            ProfileId::QUIC_WEBTRANSPORT,
+        ]
+        .into_iter()
+        .find(|id| id.get() == profile.id)
+        .ok_or_else(invalid)?;
+        let repeated = profiles
+            .iter()
+            .filter(|other| other.id == profile.id)
+            .count()
+            > 1;
+        let shadowed = id == ProfileId::HTTPS_WS && websocket_path == Some(profile.path.as_str());
+        if repeated || shadowed || profile.path == DISCOVERY_PATH {
+            return Err(invalid());
+        }
+        CarrierShape::new(
+            id,
+            Some(&profile.path),
+            server_name,
+            profile.subprotocol.as_deref(),
+            &[],
+        )
+        .map_err(|_| invalid())?;
     }
-    CarrierShape::new(
-        ProfileId::HTTPS_WS,
-        Some(&profile.path),
-        server_name,
-        profile.subprotocol.as_deref(),
-        &[],
-    )
-    .map_err(|_| invalid())?;
     Ok(())
 }
 

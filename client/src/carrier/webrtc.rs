@@ -310,6 +310,7 @@ impl Pump {
     async fn run(mut self) -> Result<(), ClientError> {
         let mut received = vec![0; MAX_PACKET_SIZE];
         let mut pending: Option<Vec<u8>> = None;
+        let mut pending_datagram: Option<Vec<u8>> = None;
         let mut closing: Option<Instant> = None;
         let mut datagrams_open = true;
         let incoming = self.incoming.clone();
@@ -320,6 +321,11 @@ impl Pump {
                 && self.write(self.reliable, record)?
             {
                 pending = None;
+            }
+            if let Some(datagram) = &pending_datagram
+                && self.write(self.datagram, datagram)?
+            {
+                pending_datagram = None;
             }
             let deadline = self.drain().await?;
             if closing.is_some() && pending.is_none() && self.buffered() == 0 {
@@ -365,14 +371,11 @@ impl Pump {
                         }
                     }
                 }
-                datagram = self.outbound_datagrams.recv(), if datagrams_open => match datagram {
-                    Some(datagram) => {
-                        if is_open {
-                            self.write(self.datagram, &datagram)?;
-                        }
-                    }
-                    None => datagrams_open = false,
-                },
+                datagram = self.outbound_datagrams.recv(),
+                    if datagrams_open && pending_datagram.is_none() => match datagram {
+                        Some(datagram) => pending_datagram = is_open.then_some(datagram),
+                        None => datagrams_open = false,
+                    },
                 permit = incoming.reserve(), if !self.inbox.is_empty() => {
                     let Ok(permit) = permit else {
                         break;

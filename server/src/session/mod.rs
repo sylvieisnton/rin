@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Rin contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+mod datagram;
 mod driver;
 mod stream;
 
@@ -19,7 +20,7 @@ use tokio::sync::watch;
 use tokio::time::timeout;
 
 use crate::admission::Admission;
-use crate::carrier::{CarrierReceiver, CarrierSender};
+use crate::carrier::{CarrierReceiver, CarrierSender, DatagramLink};
 use crate::config::Config;
 use crate::credentials::Credentials;
 use crate::discovery::unix_time;
@@ -28,6 +29,7 @@ use crate::gateway::Gateway;
 use crate::policy::Access;
 use crate::services::{Context, Network, Offer};
 
+use datagram::Carrier;
 use driver::Driver;
 use stream::Streams;
 
@@ -78,24 +80,27 @@ impl Acceptor {
         profile: Option<ProfilePolicy>,
         address: IpAddr,
         shutdown: watch::Receiver<bool>,
+        link: Option<DatagramLink>,
     ) {
         let (max_record_size, cover_interval_ms) = match profile {
             Some(_) => (DEFAULT_MAX_RECORD_SIZE, self.cover_interval_ms),
             None => (BULK_RECORD_SIZE, 0),
         };
+        let max_datagram_size = link.as_ref().map_or(0, |link| link.receive_limit);
         let guard = self.admission.begin_handshake(address);
         let profile_id = profile
             .as_ref()
             .map_or(ProfileId::NONE, ProfilePolicy::profile);
         let handshake = async {
             receiver.set_limits(RecordLimits::new(max_record_size)?);
-            let mut session = self.session(max_record_size, guard.retry(), profile)?;
+            let mut session =
+                self.session(max_record_size, max_datagram_size, guard.retry(), profile)?;
             let context = self
                 .handshake(
                     &mut session,
                     &sender,
                     &mut receiver,
-                    max_record_size,
+                    (max_record_size, max_datagram_size),
                     profile_id,
                 )
                 .await?;
@@ -106,7 +111,7 @@ impl Acceptor {
             .unwrap_or(Err(ServerError::HandshakeTimeout));
         drop(guard);
 
-        let (session, context) = match result {
+        let (mut session, context) = match result {
             Ok(established) => established,
             Err(error) => {
                 let framing_error = match error {
@@ -118,11 +123,20 @@ impl Acceptor {
                 return;
             }
         };
-        let streams = Streams::new(context);
+        let (datagrams, queue) = match link.filter(|_| context.datagrams) {
+            Some(link) => {
+                session.limit_datagram_send(link.send_limit);
+                let (carrier, queue) = Carrier::new(link);
+                (Some(carrier), Some(queue))
+            }
+            None => (None, None),
+        };
+        let streams = Streams::new(context, queue);
         let driver = Driver::new(
             session,
             sender,
             receiver,
+            datagrams,
             streams,
             cover_interval_ms,
             shutdown,
@@ -135,6 +149,7 @@ impl Acceptor {
     fn session(
         &self,
         max_record_size: u32,
+        max_datagram_size: u32,
         retry: Option<RetrySettings>,
         profile: Option<ProfilePolicy>,
     ) -> Result<Session, ServerError> {
@@ -148,7 +163,12 @@ impl Acceptor {
             retry,
             server_nonce: random()?,
             server_eph_private: random()?,
-            params: self.params(max_record_size, now, &Offer::default(), ProfileId::NONE)?,
+            params: self.params(
+                (max_record_size, max_datagram_size),
+                now,
+                &Offer::default(),
+                ProfileId::NONE,
+            )?,
             version: PROTOCOL_VERSION,
             cipher_suite: CIPHER_SUITE,
             mux_limits: mux_limits(),
@@ -163,7 +183,7 @@ impl Acceptor {
 
     fn params(
         &self,
-        max_record_size: u32,
+        (max_record_size, max_datagram_size): (u32, u32),
         now: u64,
         offer: &Offer,
         profile: ProfileId,
@@ -174,6 +194,9 @@ impl Acceptor {
         params.push(Param::InitMaxStrData(STREAM_RECEIVE_WINDOW));
         params.push(Param::InitMaxStr2(MAX_STREAMS_BIDI));
         params.push(Param::InitMaxStr1(0));
+        if max_datagram_size != 0 {
+            params.push(Param::MaxDatagramSize(max_datagram_size));
+        }
         params.push(Param::IdleTimeoutMs(DEFAULT_IDLE_TIMEOUT_MS));
         params.push(Param::FeatureBits(offer.features));
         params.push(Param::AuthMethod(AuthMethodParam {
@@ -203,7 +226,7 @@ impl Acceptor {
         session: &mut Session,
         sender: &CarrierSender,
         receiver: &mut CarrierReceiver,
-        max_record_size: u32,
+        sizes: (u32, u32),
         profile: ProfileId,
     ) -> Result<Context, ServerError> {
         let mut retried = false;
@@ -224,7 +247,7 @@ impl Acceptor {
                     }
                     SessionEvent::RetryRequired => return Err(ServerError::HandshakeRejected),
                     SessionEvent::ClientAuthenticated => {
-                        context = self.accept(session, max_record_size, profile)?;
+                        context = self.accept(session, sizes, profile)?;
                     }
                     _ => {}
                 }
@@ -239,7 +262,7 @@ impl Acceptor {
     fn accept(
         &self,
         session: &mut Session,
-        max_record_size: u32,
+        sizes: (u32, u32),
         profile: ProfileId,
     ) -> Result<Option<Context>, ServerError> {
         let revoked = session
@@ -256,8 +279,12 @@ impl Acceptor {
         let peer_features = session
             .peer_params()
             .map_or(0, |params| params.feature_bits());
-        let offer = Offer::new(&access, peer_features, self.gateway.is_some());
-        let params = self.params(max_record_size, unix_time()?, &offer, profile)?;
+        let datagrams = sizes.1 != 0
+            && session
+                .peer_params()
+                .is_some_and(|params| params.max_datagram_size() != 0);
+        let offer = Offer::new(&access, peer_features, self.gateway.is_some(), datagrams);
+        let params = self.params(sizes, unix_time()?, &offer, profile)?;
         session.accept_client_with(&params, mux_limits())?;
         Ok(Some(Context {
             network: Arc::clone(&self.network),
@@ -265,6 +292,7 @@ impl Acceptor {
             offer,
             capabilities: params,
             gateway: self.gateway.clone(),
+            datagrams,
         }))
     }
 }

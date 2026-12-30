@@ -48,8 +48,8 @@ The following limit throughput and are outside the target:
 This section applies to the Linux relay. It changes no bytes on the wire.
 
 Workers
-- The relay runs one worker per CPU core available to its process, pinned to that core. Each worker has its own socket in an `SO_REUSEPORT` group for every listening address.
-- A carrier connection (one TCP or QUIC connection) is owned by one worker from acceptance to close, including its I/O and session state. Record protection MAY still use other cores (section 12.2).
+- The relay runs one worker per CPU core available to its process, pinned to that core. Each worker has its own socket in an `SO_REUSEPORT` group for every TCP and QUIC listening address.
+- A carrier connection (one TCP, QUIC, or WebRTC connection) is owned by one worker from acceptance to close, including its I/O and session state. Record protection MAY still use other cores (section 12.2).
 
 Allocation
 - The unit of balance is the carrier connection, not the client identity. Every accepted connection counts, whether or not it has authenticated.
@@ -63,16 +63,16 @@ QUIC
 - An `SK_REUSEPORT` eBPF program selects the worker's socket for each datagram. A connection can change its source address, so the source address MUST NOT select the worker of an established connection.
 - The program looks up the destination connection ID in a bounded map of connection ID to worker. Connection IDs are random and do not encode the worker, so they reveal nothing about the relay and do not link a migrated connection (section 15). The relay adds each ID it issues before sending it, and removes it when the ID is retired or the connection closes.
 - For an Initial packet with an unknown ID, the program chooses a worker by the allocation rule and records the choice, so that every packet of the first flight reaches the same worker.
-- Such a choice counts against the worker until the connection closes. If the client's address is not validated within a fixed time, the choice and its count are released, so spoofed packets cannot skew the balance permanently (section 14).
-- A packet with a short header and an unknown ID creates no state.
+- Such a choice counts against the worker until the relay refuses the packet or the connection closes. A connection that does not finish its handshake within a fixed time is closed, and a choice the relay never acts on is released after a fixed time, so spoofed packets cannot skew the balance permanently (section 14). While many handshakes are pending, the relay validates the client's address with Retry before it creates a connection.
+- A long-header packet of an unsupported QUIC version creates no state and is answered with version negotiation. Any other packet with an unknown ID, unless it is an Initial, is dropped.
+
+WebRTC
+- Each worker has its own UDP socket on its own port, which is the configured port plus the worker's index. The signaling answer carries the port of the worker chosen by the allocation rule, so no steering program is needed. A firewall in front of the relay must admit one port per worker.
 
 TUN return traffic
-- The Layer 3 gateway opens its TUN interface with `IFF_MULTI_QUEUE`, one queue per worker. A worker writes uplink packets to its own queue.
-- An eBPF program attached with `TUNSETSTEERINGEBPF` selects the queue for each downlink packet. It looks up the IPv4 or IPv6 destination address in a bounded longest-prefix-match map of lease address to worker, so the packet is read by the worker that owns the lease's connection.
-- The relay adds a lease's addresses when its IP flow attaches, before forwarding any of its packets, and removes them when the flow ends.
-- Steering is not validation. The worker still applies sections 10.6 and 10.9 to every packet, and drops a packet whose destination matches none of its leases.
-- A multicast or broadcast packet can be meant for leases on several workers. The program selects one worker, which passes a copy to each other worker with a matching lease, within bounded queues.
+- The Layer 3 gateway reads its TUN interface in one place. Each downlink packet is passed over a bounded queue to the session that holds the lease for its destination address, and that session runs on the worker that owns the connection. A packet is dropped when the queue is full. Uplink packets are written to the interface by the session that received them.
+- Handing a packet to a session is not validation. The session still applies sections 10.6 and 10.9 to it.
+- A multicast or broadcast packet is copied to the queue of every attached lease, and each session applies its own lease's group memberships and broadcast addresses.
 
 Failure
-- If a steering program cannot be loaded or attached while a QUIC listener or the Layer 3 gateway is configured, the relay fails to start. It does not fall back to the kernel's address hash or automatic TUN queue selection.
-
+- Loading and attaching the steering program needs `CAP_BPF` and `CAP_NET_ADMIN`. If it cannot be loaded or attached while a QUIC listener is configured, the relay fails to start. It does not fall back to the kernel's address hash.

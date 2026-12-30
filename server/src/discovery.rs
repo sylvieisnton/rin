@@ -11,7 +11,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
@@ -133,7 +132,7 @@ impl Publisher {
             .then(|| state.published.clone())
     }
 
-    pub fn respond<B>(&self, request: &Request<B>) -> Response<Full<Bytes>> {
+    pub fn respond<B>(&self, request: &Request<B>) -> Response<Bytes> {
         let readable = matches!(*request.method(), Method::GET | Method::HEAD);
         let published = if readable && request.uri().path() == DISCOVERY_PATH {
             unix_time().ok().and_then(|now| self.current(now))
@@ -141,12 +140,12 @@ impl Publisher {
             None
         };
         let Some(published) = published else {
-            let mut response = Response::new(Full::default());
+            let mut response = Response::new(Bytes::new());
             *response.status_mut() = StatusCode::NOT_FOUND;
             return response;
         };
 
-        let mut response = Response::new(Full::new(published.body.clone()));
+        let mut response = Response::new(published.body.clone());
         let headers = response.headers_mut();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static(DISCOVERY_MEDIA_TYPE));
         if let Ok(name) = HeaderName::from_bytes(SIGNATURE_HEADER.as_bytes()) {

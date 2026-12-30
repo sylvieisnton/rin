@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use rin_core::params::{
-    FEATURE_IP, FEATURE_IP_MULTICAST, FEATURE_UDP_DELIVERY_MODES, Param, SessionParams,
+    FEATURE_IP, FEATURE_IP_DATAGRAM, FEATURE_IP_MULTICAST, FEATURE_UDP_DELIVERY_MODES, Param,
+    SessionParams,
 };
 use rin_core::{Protocol, Service, ServiceId};
 
@@ -17,7 +18,7 @@ pub(crate) struct Offer {
 }
 
 impl Offer {
-    pub(crate) fn new(access: &Access, peer_features: u64, gateway: bool) -> Self {
+    pub(crate) fn new(access: &Access, peer_features: u64, gateway: bool, datagrams: bool) -> Self {
         let mut services = Vec::new();
         let mut features = 0;
         if access.allows_protocol(Protocol::Tcp) {
@@ -30,6 +31,9 @@ impl Offer {
         if gateway && access.has_leases() && peer_features & FEATURE_IP != 0 {
             services.push(ServiceId::IP);
             features |= FEATURE_IP | FEATURE_IP_MULTICAST;
+            if datagrams {
+                features |= FEATURE_IP_DATAGRAM;
+            }
         }
         services.push(ServiceId::CAPABILITIES);
         Self {

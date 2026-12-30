@@ -90,7 +90,6 @@ impl Tun {
         let device = DeviceBuilder::new()
             .name(interface)
             .offload(true)
-            .multi_queue(true)
             .build_async()
             .map_err(ServerError::Tunnel)?;
         Ok(Self { device })

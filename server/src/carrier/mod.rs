@@ -1,13 +1,16 @@
 // Copyright (c) 2026 Rin contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+pub(crate) mod http2;
 mod stream;
+pub(crate) mod webrtc;
 pub(crate) mod websocket;
+pub(crate) mod webtransport;
 
 use std::io;
 use std::time::Duration;
 
-use rin_core::{CarrierError, RecordLimits, RecordReassembler};
+use rin_core::{CarrierError, RecordLimits, RecordReassembler, validate_message};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadHalf};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -82,9 +85,32 @@ impl SendPermit {
     }
 }
 
+pub(crate) struct DatagramLink {
+    pub(crate) sender: mpsc::Sender<Vec<u8>>,
+    pub(crate) receiver: mpsc::Receiver<Vec<u8>>,
+    pub(crate) send_limit: usize,
+    pub(crate) receive_limit: u32,
+}
+
+pub(crate) struct MessageReceiver {
+    messages: mpsc::Receiver<Vec<u8>>,
+    limits: RecordLimits,
+}
+
+impl MessageReceiver {
+    async fn receive(&mut self) -> Result<Option<Vec<u8>>, ServerError> {
+        let Some(message) = self.messages.recv().await else {
+            return Ok(None);
+        };
+        validate_message(&message, self.limits)?;
+        Ok(Some(message))
+    }
+}
+
 pub(crate) enum CarrierReceiver {
     Stream(stream::StreamReceiver),
     WebSocket(websocket::WebSocketReceiver),
+    Message(MessageReceiver),
 }
 
 impl CarrierReceiver {
@@ -92,6 +118,7 @@ impl CarrierReceiver {
         match self {
             Self::Stream(receiver) => receiver.receive().await,
             Self::WebSocket(receiver) => receiver.receive().await,
+            Self::Message(receiver) => receiver.receive().await,
         }
     }
 
@@ -99,6 +126,7 @@ impl CarrierReceiver {
         match self {
             Self::Stream(receiver) => receiver.set_limits(limits),
             Self::WebSocket(receiver) => receiver.set_limits(limits),
+            Self::Message(receiver) => receiver.limits = limits,
         }
     }
 
@@ -107,6 +135,7 @@ impl CarrierReceiver {
             match self {
                 Self::Stream(receiver) => discard(receiver.reader()).await,
                 Self::WebSocket(receiver) => discard(receiver.reader()).await,
+                Self::Message(receiver) => while receiver.messages.recv().await.is_some() {},
             }
         };
         let _ = timeout(CLOSE_TIMEOUT, discarded).await;

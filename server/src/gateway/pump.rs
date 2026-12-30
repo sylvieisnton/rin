@@ -7,14 +7,14 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use rin_core::{
-    Capsule, CapsuleReader, DiagnosticLimiter, ErrorCode, GroupMemberships, IpDelivery, IpGroup,
-    LeaseError,
+    Capsule, CapsuleReader, DiagnosticLimiter, ErrorCode, GroupMemberships, IpDelivery,
+    IpFragmenter, IpGroup, IpReassembler, LeaseError,
 };
 use tokio::sync::mpsc;
 use tokio::time::sleep;
 
 use crate::discovery::unix_time;
-use crate::services::{Inbound, Input, Outbound};
+use crate::services::{DatagramFlow, DatagramSender, Inbound, Input, Outbound};
 
 use super::lease::Lease;
 use super::tun::{BATCH_SIZE, SendBatch};
@@ -34,6 +34,7 @@ pub(crate) struct Flow {
     shared: Shared,
     packets: mpsc::Receiver<Packet>,
     greetings: Vec<Vec<u8>>,
+    datagrams: Option<DatagramFlow>,
 }
 
 impl Flow {
@@ -56,7 +57,16 @@ impl Flow {
             },
             packets,
             greetings,
+            datagrams: None,
         }
+    }
+
+    pub(crate) const fn mtu(&self) -> u16 {
+        self.shared.lease.mtu
+    }
+
+    pub(crate) fn use_datagrams(&mut self, datagrams: DatagramFlow) {
+        self.datagrams = Some(datagrams);
     }
 
     pub(crate) fn configuration(&self, requested: &[IpGroup<'_>]) -> Result<Vec<u8>, ErrorCode> {
@@ -69,7 +79,11 @@ impl Flow {
             })
             .cloned()
             .collect();
-        self.shared.lease.configuration(&accepted)
+        let delivery = match self.datagrams {
+            Some(_) => IpDelivery::Datagram,
+            None => IpDelivery::Reliable,
+        };
+        self.shared.lease.configuration(delivery, &accepted)
     }
 
     pub(crate) async fn run(
@@ -81,7 +95,11 @@ impl Flow {
             shared,
             packets,
             greetings,
+            datagrams,
         } = self;
+        let (sender, incoming) = datagrams.map_or((None, None), |datagrams| {
+            (Some(datagrams.sender), Some(datagrams.incoming))
+        });
         let tunnel = shared.lease.tunnel();
         let lost = async {
             match &tunnel {
@@ -90,8 +108,8 @@ impl Flow {
             }
         };
         let (replies, controls) = mpsc::channel(QUEUED_CONTROLS);
-        let upload = shared.upload(inbound, replies);
-        let download = shared.download(packets, controls, greetings, outbound);
+        let upload = shared.upload(inbound, incoming, replies);
+        let download = shared.download(packets, controls, greetings, sender, outbound);
         tokio::pin!(upload, download);
         let forwarding = async {
             tokio::select! {
@@ -116,11 +134,16 @@ impl Shared {
     async fn upload(
         &self,
         inbound: &mut Inbound,
+        mut incoming: Option<mpsc::Receiver<Vec<u8>>>,
         replies: mpsc::Sender<Vec<u8>>,
     ) -> Result<(), ErrorCode> {
         let mtu = self.lease.mtu;
-        let mut capsules =
-            CapsuleReader::new(IpDelivery::Reliable, mtu).map_err(|_| ErrorCode::INTERNAL)?;
+        let delivery = match incoming {
+            Some(_) => IpDelivery::Datagram,
+            None => IpDelivery::Reliable,
+        };
+        let mut capsules = CapsuleReader::new(delivery, mtu).map_err(|_| ErrorCode::INTERNAL)?;
+        let mut reassembler = IpReassembler::default();
         let mut limiter = DiagnosticLimiter::new(DIAGNOSTIC_INTERVAL_MS);
         let mut diagnose = |code| {
             if limiter.allow(Instant::now())
@@ -131,25 +154,43 @@ impl Shared {
         };
         let mut batch = SendBatch::default();
 
-        while let Some(input) = inbound.receive().await {
+        loop {
+            let input = tokio::select! {
+                input = inbound.receive() => input,
+                Some(first) = next_datagram(&mut incoming) => {
+                    let now = unix_time().map_err(|_| ErrorCode::INTERNAL)?;
+                    let mut next = Some(first);
+                    while let Some(payload) = next {
+                        match reassembler.receive(&payload, mtu, true, Instant::now()) {
+                            Ok(Some(packet)) => {
+                                self.forward(&packet, now, &mut batch, &mut diagnose);
+                            }
+                            Ok(None) => {}
+                            Err(error) => diagnose(error.code()),
+                        }
+                        next = (batch.len() < BATCH_SIZE)
+                            .then(|| incoming.as_mut()?.try_recv().ok())
+                            .flatten();
+                    }
+                    if batch.len() != 0 {
+                        let _ = self.lease.gateway.tun.send(&mut batch).await;
+                    }
+                    continue;
+                }
+            };
             let data = match input {
-                Input::Data(data) => data,
-                Input::Finish => {
+                Some(Input::Data(data)) => data,
+                Some(Input::Finish) => {
                     return capsules.finish().map_err(|_| ErrorCode::INVALID_REQUEST);
                 }
+                None => return Ok(()),
             };
             let now = unix_time().map_err(|_| ErrorCode::INTERNAL)?;
             let mut rest = &data[..];
             loop {
                 let reply = match capsules.next_capsule(&mut rest) {
                     Ok(Some(Capsule::Packet(bytes))) => {
-                        let checked = self.lease.uplink(bytes, &lock(&self.memberships), now);
-                        match checked {
-                            Ok(packet) => batch.push(packet.bytes()),
-                            Err(LeaseError::Group) => {}
-                            Err(_) if is_multicast_destination(bytes) => {}
-                            Err(error) => diagnose(error.code()),
-                        }
+                        self.forward(bytes, now, &mut batch, &mut diagnose);
                         None
                     }
                     Ok(Some(Capsule::Control(received))) => {
@@ -174,7 +215,22 @@ impl Shared {
             }
             inbound.consumed(data.len());
         }
-        Ok(())
+    }
+
+    fn forward(
+        &self,
+        bytes: &[u8],
+        now: u64,
+        batch: &mut SendBatch,
+        diagnose: &mut impl FnMut(ErrorCode),
+    ) {
+        let checked = self.lease.uplink(bytes, &lock(&self.memberships), now);
+        match checked {
+            Ok(packet) => batch.push(packet.bytes()),
+            Err(LeaseError::Group) => {}
+            Err(_) if is_multicast_destination(bytes) => {}
+            Err(error) => diagnose(error.code()),
+        }
     }
 
     async fn download(
@@ -182,8 +238,10 @@ impl Shared {
         mut packets: mpsc::Receiver<Packet>,
         mut controls: mpsc::Receiver<Vec<u8>>,
         greetings: Vec<Vec<u8>>,
+        datagrams: Option<DatagramSender>,
         outbound: &mut Outbound,
     ) -> Result<(), ErrorCode> {
+        let mut packet_id = 0;
         let now = unix_time().map_err(|_| ErrorCode::INTERNAL)?;
         let remaining = self
             .lease
@@ -217,13 +275,47 @@ impl Shared {
                     let mut next = received;
                     let now = unix_time().map_err(|_| ErrorCode::INTERNAL)?;
                     while let Some(packet) = next {
-                        self.encode(&packet, now, &mut chunk);
-                        next = (chunk.len() < DOWNLINK_CHUNK_SIZE)
+                        match &datagrams {
+                            Some(datagrams) => {
+                                self.transmit(&packet, now, datagrams, &mut packet_id).await;
+                            }
+                            None => self.encode(&packet, now, &mut chunk),
+                        }
+                        next = (datagrams.is_none() && chunk.len() < DOWNLINK_CHUNK_SIZE)
                             .then(|| packets.try_recv().ok())
                             .flatten();
                     }
                 }
                 () = outbound.stopped() => return Ok(()),
+            }
+        }
+    }
+
+    async fn transmit(
+        &self,
+        bytes: &[u8],
+        now: u64,
+        datagrams: &DatagramSender,
+        packet_id: &mut u64,
+    ) {
+        let checked = self.lease.downlink(bytes, &lock(&self.memberships), now);
+        let Ok(packet) = checked else {
+            return;
+        };
+        let limit = datagrams.payload_limit();
+        if packet.bytes().len() <= limit {
+            datagrams.send(packet.bytes().to_vec()).await;
+            return;
+        }
+        let Ok(fragments) = IpFragmenter::new(*packet_id, packet.bytes(), self.lease.mtu, limit)
+        else {
+            return;
+        };
+        *packet_id += 1;
+        for fragment in fragments {
+            let mut payload = Vec::new();
+            if fragment.encode(&mut payload).is_ok() {
+                datagrams.send(payload).await;
             }
         }
     }
@@ -234,6 +326,13 @@ impl Shared {
             let _ =
                 Capsule::Packet(packet.bytes()).encode(chunk, IpDelivery::Reliable, self.lease.mtu);
         }
+    }
+}
+
+async fn next_datagram(incoming: &mut Option<mpsc::Receiver<Vec<u8>>>) -> Option<Vec<u8>> {
+    match incoming {
+        Some(incoming) => incoming.recv().await,
+        None => future::pending().await,
     }
 }
 
