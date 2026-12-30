@@ -4,6 +4,8 @@
 #![deny(unsafe_code)]
 
 use std::ffi::OsString;
+use std::fs;
+use std::future;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -11,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rin_server::{Config, Credentials, Grant, Publisher, Relay, ServerError, TlsServer};
 use tokio::runtime::Builder;
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 const USAGE: &str = "usage: rin-server check <config.json>
        rin-server run <config.json>
@@ -59,6 +61,10 @@ fn run(path: &Path) -> Result<(), ServerError> {
     runtime.block_on(async {
         let mut interrupt = signal(SignalKind::interrupt()).map_err(ServerError::Runtime)?;
         let mut terminate = signal(SignalKind::terminate()).map_err(ServerError::Runtime)?;
+        let hangup = (!hangup_ignored())
+            .then(|| signal(SignalKind::hangup()))
+            .transpose()
+            .map_err(ServerError::Runtime)?;
         let relay = Relay::bind(&config).await?;
         println!("listening on {}", relay.local_addr());
         if let Some(address) = relay.stream_addr() {
@@ -76,10 +82,32 @@ fn run(path: &Path) -> Result<(), ServerError> {
                 tokio::select! {
                     _ = interrupt.recv() => {}
                     _ = terminate.recv() => {}
+                    () = received(hangup) => {}
                 }
             })
             .await
     })
+}
+
+fn hangup_ignored() -> bool {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            let mask = status
+                .lines()
+                .find_map(|line| line.strip_prefix("SigIgn:"))?;
+            u64::from_str_radix(mask.trim(), 16).ok()
+        })
+        .is_some_and(|mask| mask & 1 != 0)
+}
+
+async fn received(signal: Option<Signal>) {
+    match signal {
+        Some(mut signal) => {
+            signal.recv().await;
+        }
+        None => future::pending().await,
+    }
 }
 
 fn token(config_path: &Path, grant_path: &Path) -> Result<(), ServerError> {
