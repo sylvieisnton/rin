@@ -11,12 +11,9 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use brotli_decompressor::Decompressor;
 use flate2::read::{GzDecoder, ZlibDecoder};
-use http_body_util::{BodyExt, Empty, Limited};
 use http2::RecvStream;
-use hyper::body::{Bytes, Incoming};
 use hyper::header::{CONTENT_ENCODING, CONTENT_TYPE, LOCATION};
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
 use rin_core::{
     DISCOVERY_MEDIA_TYPE, Discovery, DiscoveryCache, DiscoveryError, MAX_DISCOVERY_SIZE, ProfileId,
     SIGNATURE_HEADER, SubprotocolPolicy,
@@ -29,6 +26,7 @@ use tokio_btls::SslStream;
 use crate::carrier;
 use crate::config::{AuthConfig, CarrierKind, Config, Endpoint, Trust};
 use crate::error::ClientError;
+use crate::http1;
 use crate::tls::{Alpn, TlsClient};
 
 pub const DISCOVERY_PATH: &str = "/.well-known/rin";
@@ -47,7 +45,7 @@ pub struct ServerTrust {
 }
 
 enum Body {
-    Http1(Incoming),
+    Http1(http1::Body<SslStream<TcpStream>>),
     Http2(RecvStream),
 }
 
@@ -139,7 +137,8 @@ async fn obtain_document(
         Err(
             error @ (ClientError::Connect { .. }
             | ClientError::Tls(_)
-            | ClientError::Http(_)
+            | ClientError::Transport(_)
+            | ClientError::InvalidHttpResponse
             | ClientError::Http2(_)
             | ClientError::DiscoveryTimeout),
         ) => cache
@@ -217,25 +216,10 @@ async fn get_http1(
     origin_url: &str,
     path: &str,
 ) -> Result<Response<Body>, ClientError> {
-    let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
-        .title_case_headers(true)
-        .handshake(TokioIo::new(stream))
-        .await?;
-    tokio::spawn(connection);
-
     let authority = origin_url.trim_start_matches("https://");
-    let request = carrier::http2::fetch_headers(origin_url, false)
-        .into_iter()
-        .filter(|(name, _)| name != "priority")
-        .fold(
-            Request::get(path)
-                .header("host", authority)
-                .header("connection", "keep-alive"),
-            |request, (name, value)| request.header(name, value),
-        )
-        .body(Empty::<Bytes>::new())
-        .map_err(|_| ClientError::DiscoveryRedirect)?;
-    Ok(sender.send_request(request).await?.map(Body::Http1))
+    let headers = carrier::http2::fetch_headers(origin_url, false);
+    let response = http1::send(stream, authority, path, &headers, None).await?;
+    Ok(response.map(Body::Http1))
 }
 
 async fn read_document(response: Response<Body>) -> Result<SignedDocument, ClientError> {
@@ -278,12 +262,10 @@ async fn read_document(response: Response<Body>) -> Result<SignedDocument, Clien
 
 async fn read_body(body: Body) -> Result<Vec<u8>, ClientError> {
     match body {
-        Body::Http1(body) => Ok(Limited::new(body, MAX_DISCOVERY_SIZE)
-            .collect()
+        Body::Http1(body) => body
+            .read(MAX_DISCOVERY_SIZE)
             .await
-            .map_err(|_| ClientError::DiscoveryBody)?
-            .to_bytes()
-            .to_vec()),
+            .map_err(|_| ClientError::DiscoveryBody),
         Body::Http2(mut body) => {
             let mut contents = Vec::new();
             while let Some(chunk) = body.data().await {

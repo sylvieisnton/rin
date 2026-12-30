@@ -9,6 +9,7 @@ pub mod config;
 pub mod credentials;
 pub mod discovery;
 pub mod error;
+mod http1;
 pub mod interface;
 pub mod services;
 pub mod session;

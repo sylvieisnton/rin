@@ -26,6 +26,11 @@ implementation. Rin protects the client-to-relay hop: the relay can see the
 IP packets it forwards, and camouflage does not guarantee that traffic cannot
 be identified. See the [design goals and non-goals](protocol/01-design.md).
 
+## Getting started
+
+See the [setup and usage guide](docs/setup.md) for a Linux loopback example,
+credentials, relay and client configuration, and VPN deployment notes.
+
 ## Licensing
 
 | Material | License |

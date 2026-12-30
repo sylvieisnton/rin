@@ -6,11 +6,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
 use hyper::header::CONTENT_TYPE;
 use hyper::{Request, StatusCode};
-use hyper_util::rt::TokioIo;
 use rin_core::{CarrierError, RecordLimits, validate_message};
 use str0m::change::{SdpAnswer, SdpPendingOffer};
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
@@ -22,6 +20,7 @@ use tokio::time::Instant;
 
 use crate::config::Endpoint;
 use crate::error::ClientError;
+use crate::http1;
 use crate::tls::{Alpn, TlsClient, bind_udp};
 
 use super::{
@@ -245,30 +244,21 @@ async fn signal(
         return String::from_utf8(answer).map_err(|_| ClientError::InvalidSignaling);
     }
 
-    let (mut sender, connection) = hyper::client::conn::http1::Builder::new()
-        .title_case_headers(true)
-        .handshake(TokioIo::new(stream))
-        .await?;
-    tokio::spawn(connection);
-    let request = headers
-        .iter()
-        .filter(|(name, _)| name != "priority")
-        .fold(
-            Request::post(endpoint.path())
-                .header("host", authority)
-                .header("connection", "keep-alive"),
-            |request, (name, value)| request.header(name, value),
-        )
-        .body(Full::new(Bytes::from(offer)))
-        .map_err(|_| ClientError::InvalidRequest)?;
-    let response = sender.send_request(request).await?;
+    let response = http1::send(
+        stream,
+        &authority,
+        endpoint.path(),
+        &headers,
+        Some(offer.as_bytes()),
+    )
+    .await?;
     check_response(response.status(), response.headers().get(CONTENT_TYPE))?;
-    let answer = Limited::new(response.into_body(), MAX_SIGNAL_SIZE)
-        .collect()
+    let answer = response
+        .into_body()
+        .read(MAX_SIGNAL_SIZE)
         .await
-        .map_err(|_| ClientError::InvalidSignaling)?
-        .to_bytes();
-    String::from_utf8(answer.to_vec()).map_err(|_| ClientError::InvalidSignaling)
+        .map_err(|_| ClientError::InvalidSignaling)?;
+    String::from_utf8(answer).map_err(|_| ClientError::InvalidSignaling)
 }
 
 fn check_response(

@@ -17,11 +17,9 @@ base64 = "0.22"
 brotli-decompressor = "6.4.2"
 btls = "0.5"
 flate2 = "1"
-http-body-util = "0.1"
 http2 = { version = "0.5", features = ["unstable"] }
 httparse = "1"
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+hyper = "1"
 rin-core = { path = "../core", features = ["crypto"] }
 quiche = { package = "svipall-quic", path = "../third_party/quiche" }
 ruzstd = "0.8"

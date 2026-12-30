@@ -46,7 +46,7 @@ pub enum ClientError {
     TlsSetup(ErrorStack),
     Tls(btls::ssl::Error),
     TlsVersion,
-    Http(hyper::Error),
+    InvalidHttpResponse,
     Http2(http2::Error),
     DiscoveryTimeout,
     DiscoveryStatus { status: u16 },
@@ -58,7 +58,6 @@ pub enum ClientError {
     MalformedCache { path: PathBuf },
     ProfileNotListed,
     NoDiscoveredEndpoint { carrier: CarrierKind },
-    UnsupportedCarrier { carrier: CarrierKind },
     Carrier(CarrierError),
     Transport(io::Error),
     CarrierClosed,
@@ -192,7 +191,7 @@ impl fmt::Display for ClientError {
             Self::TlsSetup(error) => write!(formatter, "TLS setup failed: {error}"),
             Self::Tls(error) => write!(formatter, "TLS handshake failed: {error}"),
             Self::TlsVersion => formatter.write_str("server did not negotiate TLS 1.3"),
-            Self::Http(error) => write!(formatter, "HTTP failed: {error}"),
+            Self::InvalidHttpResponse => formatter.write_str("invalid HTTP response"),
             Self::Http2(error) => write!(formatter, "HTTP/2 failed: {error}"),
             Self::DiscoveryTimeout => formatter.write_str("discovery timed out"),
             Self::DiscoveryStatus { status } => {
@@ -220,9 +219,6 @@ impl fmt::Display for ClientError {
             }
             Self::NoDiscoveredEndpoint { carrier } => {
                 write!(formatter, "discovery has no endpoint for carrier {carrier}")
-            }
-            Self::UnsupportedCarrier { carrier } => {
-                write!(formatter, "carrier {carrier} is not implemented")
             }
             Self::Carrier(error) => write!(formatter, "carrier framing failed: {error:?}"),
             Self::Transport(error) => write!(formatter, "connection failed: {error}"),
@@ -337,7 +333,6 @@ impl std::error::Error for ClientError {
             Self::Transport(error) | Self::Tunnel(error) => Some(error),
             Self::TlsSetup(error) => Some(error),
             Self::Tls(error) => Some(error),
-            Self::Http(error) => Some(error),
             Self::Http2(error) => Some(error),
             Self::Quic(error) => Some(error),
             Self::Http3(error) => Some(error),
@@ -375,12 +370,6 @@ impl From<ErrorStack> for ClientError {
 impl From<btls::ssl::Error> for ClientError {
     fn from(error: btls::ssl::Error) -> Self {
         Self::Tls(error)
-    }
-}
-
-impl From<hyper::Error> for ClientError {
-    fn from(error: hyper::Error) -> Self {
-        Self::Http(error)
     }
 }
 
