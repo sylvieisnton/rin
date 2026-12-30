@@ -174,7 +174,7 @@ impl Peer {
     async fn open(&mut self, stopping: &mut watch::Receiver<bool>) -> Result<bool, ServerError> {
         loop {
             let deadline = self.drain().await?;
-            if self.open_channels == 2 {
+            if self.open_channels == 3 {
                 return Ok(true);
             }
             tokio::select! {
@@ -227,7 +227,13 @@ impl Peer {
                         .send_to(&transmit.contents, transmit.destination)
                         .await;
                 }
-                Output::Event(Event::ChannelOpen(..)) => self.open_channels += 1,
+                Output::Event(Event::ChannelOpen(id, _)) => {
+                    if id == self.reliable {
+                        self.open_channels |= 1;
+                    } else if id == self.datagram {
+                        self.open_channels |= 2;
+                    }
+                }
                 Output::Event(Event::ChannelData(data)) => {
                     if !data.binary {
                         return Err(CarrierError::Failed.into());
@@ -240,7 +246,11 @@ impl Peer {
                         let _ = datagrams.try_send(data.data);
                     }
                 }
-                Output::Event(Event::ChannelClose(_)) => return Err(ServerError::CarrierClosed),
+                Output::Event(Event::ChannelClose(id))
+                    if id == self.reliable || id == self.datagram =>
+                {
+                    return Err(ServerError::CarrierClosed);
+                }
                 Output::Event(_) => {}
             }
         }

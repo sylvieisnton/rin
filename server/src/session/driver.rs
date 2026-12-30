@@ -45,6 +45,7 @@ impl Ending {
             close_code: None,
             framing_error: match error {
                 ServerError::Carrier(framing_error) => Some(framing_error),
+                ServerError::WebSocketFrame => Some(CarrierError::Failed),
                 _ => None,
             },
             result: Err(error),
@@ -207,7 +208,10 @@ impl Driver {
     }
 
     fn pump(&mut self) -> Result<(), SessionError> {
-        if self.session.next_send_delay().is_none()
+        if self
+            .session
+            .next_send_delay()
+            .is_none_or(|delay| delay.is_zero())
             && let Some(nonce) = self.pong.take()
         {
             self.session.pong(nonce)?;
@@ -254,11 +258,23 @@ impl Driver {
                 } => self
                     .streams
                     .data(&mut self.session, stream_id, payload, fin)?,
-                SessionEvent::StreamReset { stream_id, .. } => {
-                    self.streams.reset(&mut self.session, stream_id)?;
+                SessionEvent::StreamReset {
+                    stream_id,
+                    unreceived,
+                    ..
+                } => {
+                    self.streams
+                        .reset(&mut self.session, stream_id, unreceived)?;
                 }
                 SessionEvent::StopSending { stream_id, code } => {
                     self.streams.stop(&mut self.session, stream_id, code)?;
+                }
+                SessionEvent::DataBlocked { .. } => {
+                    self.streams.flush_data_credit(&mut self.session)?;
+                }
+                SessionEvent::StreamDataBlocked { stream_id, .. } => {
+                    self.streams
+                        .flush_stream_credit(&mut self.session, stream_id)?;
                 }
                 SessionEvent::Ping { nonce, ack: false } => self.pong = Some(nonce),
                 SessionEvent::GoAway { .. } => {

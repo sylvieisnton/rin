@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Rin contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
@@ -203,7 +204,11 @@ async fn handshake(
     let mut configuration = quiche::Config::chrome(h3::APPLICATION_PROTOCOL)?;
     configuration.verify_peer(true);
     configuration.set_max_send_udp_payload_size(MAX_SEND_PACKET_SIZE);
-    if let Some(ca_file) = ca_file.and_then(Path::to_str) {
+    if let Some(ca_file) = ca_file {
+        let ca_file = ca_file.to_str().ok_or_else(|| ClientError::Io {
+            path: ca_file.to_owned(),
+            error: io::Error::new(io::ErrorKind::InvalidInput, "CA file path is not UTF-8"),
+        })?;
         configuration.load_verify_locations_from_file(ca_file)?;
     }
 
@@ -462,16 +467,11 @@ impl Pump {
 
     fn read_datagrams(&mut self) -> Result<(), ClientError> {
         loop {
-            match self.quic.connection.dgram_recv(&mut self.quic.packet) {
-                Ok(length) => {
-                    if let Some((&DATAGRAM_PREFIX, record)) =
-                        self.quic.packet[..length].split_first()
-                    {
+            match self.quic.connection.dgram_recv_vec() {
+                Ok(datagram) => {
+                    if let Some((&DATAGRAM_PREFIX, record)) = datagram.split_first() {
                         let _ = self.incoming_datagrams.try_send(record.to_vec());
                     }
-                }
-                Err(quiche::Error::BufferTooShort) => {
-                    self.quic.connection.dgram_recv_vec()?;
                 }
                 Err(quiche::Error::Done) => return Ok(()),
                 Err(error) => return Err(error.into()),

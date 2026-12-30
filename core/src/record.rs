@@ -39,7 +39,7 @@ impl RecordType {
     }
 
     pub const fn is_extension_defined(self) -> bool {
-        self.0 >= 0x80
+        self.0 >= 0x80 && self.0 != Self::DATAGRAM.0
     }
 }
 

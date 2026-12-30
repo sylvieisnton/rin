@@ -1,4 +1,4 @@
-# Session parameters, features, and draining
+# 8. Session parameters, features, and draining
 
 ## 8.1 Handshake parameter TLVs
 
@@ -18,7 +18,7 @@ The `params` field of the client and server hellos are TLV sequences. The client
 | 0x09 | SERVER_NAME | string | server |
 | 0x0b | SERVICE | service advertisement | server |
 | 0x0c | EXTENSION | extension advertisement | server |
-| 0x0d | AUTH_METHOD | `method:u8 \| REQUIRED:u8` | server |
+| 0x0d | AUTH_METHOD | `method:u8 \| required:u8` | server |
 | 0x0e | SERVER_TIME | u64 Unix seconds | server |
 | 0x0f | PROFILE | `count:varint \| count * {id:u8, padding:u8, timing:u8}` | client |
 | 0x10 | PROFILE_SELECTED | `id:u8` | server |
@@ -36,7 +36,7 @@ Defaults when absent:
 | FEATURE_BITS | 0 |
 | PROFILE_SELECTED | 0 |
 
-MAX_RECORD_SIZE MUST be 1024 to 1048576. IDLE_TIMEOUT_MS MUST be 5000 to 600000. INITIAL_MAX_STREAMS values MUST be at most 2^20. A value outside its range is `PROTOCOL_ERROR`
+MAX_RECORD_SIZE MUST be 1024 to 1048576. IDLE_TIMEOUT_MS MUST be 5000 to 600000. INITIAL_MAX_STREAMS values MUST be at most 2^20. A value outside its range is `PROTOCOL_ERROR`.
 
 `MAX_DATAGRAM_SIZE` limits the complete protected Rin datagram record, including its header and AEAD tag. Zero disables datagrams in that direction.
 
@@ -58,7 +58,7 @@ max_version:u16
 metadata:bytes
 ```
 
-`SERVICE`, `EXTENSION`, and `AUTH_METHOD` are repeatable. Other known parameters are singletons. For `AUTH_METHOD`, `REQUIRED` is 1 if the server will not accept an anonymous session without that method. If several are REQUIRED, the client chooses one. If none are REQUIRED, anonymous access is allowed by the handshake.
+`SERVICE`, `EXTENSION`, and `AUTH_METHOD` are repeatable. Other known parameters are singletons. For `AUTH_METHOD`, `required` is 1 if the server will not accept an anonymous session without that method. If several are REQUIRED, the client chooses one. If none are REQUIRED, anonymous access is allowed by the handshake.
 
 The server's FEATURE_BITS is the negotiated intersection of the client's and server's features. The client MUST verify that it is a subset of what it offered. The server MUST NOT advertise a service that the session is not authorized to use.
 

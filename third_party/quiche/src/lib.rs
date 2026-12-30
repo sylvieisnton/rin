@@ -8744,6 +8744,7 @@ impl std::fmt::Debug for Stats {
     }
 }
 
+#[cfg(test)]
 #[doc(hidden)]
 pub mod test_utils;
 

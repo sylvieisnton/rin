@@ -37,6 +37,7 @@ pub const QPACK_ENCODER_STREAM_TYPE_ID: u64 = 0x2;
 pub const QPACK_DECODER_STREAM_TYPE_ID: u64 = 0x3;
 
 const MAX_STATE_BUF_SIZE: usize = (1 << 24) - 1;
+const STATE_BUF_CHUNK: usize = 16_384;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
@@ -434,66 +435,75 @@ impl Stream {
         &mut self,
         conn: &mut crate::Connection<F>,
     ) -> Result<()> {
-        // If no bytes are required to be read, return early.
-        if self.state_buffer_complete() {
-            return Ok(());
-        }
+        loop {
+            if self.state_buffer_complete() {
+                return Ok(());
+            }
 
-        let buf = &mut self.state_buf[self.state_off..self.state_len];
+            let target = self
+                .state_off
+                .saturating_add(STATE_BUF_CHUNK)
+                .min(self.state_len);
+            if self.state_buf.len() < target {
+                self.state_buf.resize(target, 0);
+            }
 
-        let read = match conn.stream_recv(self.id, buf) {
-            Ok((len, fin)) => {
-                // Check whether one of the critical stream was closed.
-                if fin
-                    && matches!(
+            let buf = &mut self.state_buf[self.state_off..target];
+
+            let read = match conn.stream_recv(self.id, buf) {
+                Ok((len, fin)) => {
+                    // Check whether one of the critical stream was closed.
+                    if fin
+                        && matches!(
+                            self.ty,
+                            Some(Type::Control)
+                                | Some(Type::QpackEncoder)
+                                | Some(Type::QpackDecoder)
+                        )
+                    {
+                        super::close_conn_critical_stream(conn)?;
+                    }
+
+                    len
+                }
+
+                Err(e @ crate::Error::StreamReset(_)) => {
+                    // Check whether one of the critical stream was closed.
+                    if matches!(
                         self.ty,
                         Some(Type::Control) | Some(Type::QpackEncoder) | Some(Type::QpackDecoder)
-                    )
-                {
-                    super::close_conn_critical_stream(conn)?;
+                    ) {
+                        super::close_conn_critical_stream(conn)?;
+                    }
+
+                    return Err(e.into());
                 }
 
-                len
-            }
+                Err(e) => {
+                    // The stream is not readable anymore, so re-arm the Data event.
+                    if e == crate::Error::Done {
+                        self.reset_data_event();
+                    }
 
-            Err(e @ crate::Error::StreamReset(_)) => {
-                // Check whether one of the critical stream was closed.
-                if matches!(
-                    self.ty,
-                    Some(Type::Control) | Some(Type::QpackEncoder) | Some(Type::QpackDecoder)
-                ) {
-                    super::close_conn_critical_stream(conn)?;
+                    return Err(e.into());
                 }
+            };
 
-                return Err(e.into());
+            trace!(
+                "{} read {} bytes on stream {}",
+                conn.trace_id(),
+                read,
+                self.id,
+            );
+
+            self.state_off += read;
+
+            if read == 0 && !self.state_buffer_complete() {
+                self.reset_data_event();
+
+                return Err(Error::Done);
             }
-
-            Err(e) => {
-                // The stream is not readable anymore, so re-arm the Data event.
-                if e == crate::Error::Done {
-                    self.reset_data_event();
-                }
-
-                return Err(e.into());
-            }
-        };
-
-        trace!(
-            "{} read {} bytes on stream {}",
-            conn.trace_id(),
-            read,
-            self.id,
-        );
-
-        self.state_off += read;
-
-        if !self.state_buffer_complete() {
-            self.reset_data_event();
-
-            return Err(Error::Done);
         }
-
-        Ok(())
     }
 
     /// Initialize the local part of the stream.
@@ -574,8 +584,11 @@ impl Stream {
         let payload_len = self.state_len as u64;
 
         // TODO: properly propagate frame parsing errors.
-        let frame =
-            frame::Frame::from_bytes(self.frame_type.unwrap(), payload_len, &self.state_buf)?;
+        let frame = frame::Frame::from_bytes(
+            self.frame_type.unwrap(),
+            payload_len,
+            &self.state_buf[..self.state_len],
+        )?;
 
         self.state_transition(State::FrameType, 1, true)?;
 
@@ -702,7 +715,10 @@ impl Stream {
                 return Err(Error::ExcessiveLoad);
             }
 
-            self.state_buf.resize(expected_len, 0);
+            self.state_buf.clear();
+            if self.state_buf.capacity() > STATE_BUF_CHUNK {
+                self.state_buf = Vec::new();
+            }
         }
 
         self.state = new_state;

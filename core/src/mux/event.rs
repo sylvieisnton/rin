@@ -14,6 +14,7 @@ pub enum MuxEvent<'a> {
     StreamReset {
         stream_id: StreamId,
         code: ErrorCode,
+        unreceived: u64,
     },
     StopSending {
         stream_id: StreamId,

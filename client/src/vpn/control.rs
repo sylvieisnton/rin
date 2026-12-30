@@ -36,6 +36,7 @@ pub(super) struct Lease {
     assigned: Vec<IpPrefix>,
     broadcasts: Vec<Ipv4Addr>,
     groups: GroupMemberships,
+    joined_groups: Vec<IpAddr>,
     configured_groups: Vec<IpAddr>,
     expiry: Option<u64>,
     log: DiagnosticLimiter,
@@ -51,6 +52,7 @@ impl Lease {
             assigned: Vec::new(),
             broadcasts: Vec::new(),
             groups: GroupMemberships::default(),
+            joined_groups: Vec::new(),
             configured_groups: Vec::new(),
             expiry: None,
             log: DiagnosticLimiter::new(LOG_INTERVAL_MS),
@@ -133,15 +135,29 @@ impl Lease {
     }
 
     fn joined(&mut self, group: IpAddr) -> Result<(), ClientError> {
+        self.joined_filtered(group, GroupFilter::Any, Vec::new())
+    }
+
+    fn joined_filtered(
+        &mut self,
+        group: IpAddr,
+        filter: GroupFilter,
+        sources: Vec<IpAddr>,
+    ) -> Result<(), ClientError> {
         if !self.has_family(group) || !self.host.authorises_group(group) {
             return Ok(());
         }
-        self.groups.join(group)?;
+        self.groups.leave(group);
+        self.groups.join_filtered(group, filter, sources)?;
+        if !self.joined_groups.contains(&group) {
+            self.joined_groups.push(group);
+        }
         self.host.route_group(group)
     }
 
     fn left(&mut self, group: IpAddr) -> Result<(), ClientError> {
         self.groups.leave(group);
+        self.joined_groups.retain(|joined| *joined != group);
         self.host.unroute_group(group)
     }
 
@@ -163,20 +179,31 @@ impl Lease {
                 IpConfigEntry::Address(prefix) => self.assigned.push(prefix),
                 IpConfigEntry::Broadcast(IpAddr::V4(address)) => self.broadcasts.push(address),
                 IpConfigEntry::LeaseExpiry(expiry) => self.expiry = Some(expiry),
-                IpConfigEntry::Group(group) => accepted.extend(group_address(&group)),
+                IpConfigEntry::Group(group) => accepted.extend(parse_group(&group)),
                 _ => {}
             }
         }
         self.config = config;
+        let orphaned: Vec<IpAddr> = self
+            .joined_groups
+            .iter()
+            .copied()
+            .filter(|group| !self.has_family(*group))
+            .collect();
+        for group in orphaned {
+            self.left(group)?;
+        }
+        let accepted_addresses: Vec<IpAddr> =
+            accepted.iter().map(|(address, _, _)| *address).collect();
         for group in std::mem::take(&mut self.configured_groups) {
-            if !accepted.contains(&group) || !self.has_family(group) {
+            if !accepted_addresses.contains(&group) || !self.has_family(group) {
                 self.left(group)?;
             }
         }
-        for group in &accepted {
-            self.joined(*group)?;
+        for (group, filter, sources) in accepted {
+            self.joined_filtered(group, filter, sources)?;
         }
-        self.configured_groups = accepted;
+        self.configured_groups = accepted_addresses;
         Ok(())
     }
 
@@ -212,9 +239,19 @@ pub(super) fn join_request<'a>(family: IpFamily, group: &'a [u8]) -> Control<'a>
     })
 }
 
-fn group_address(group: &IpGroup<'_>) -> Option<IpAddr> {
-    match group.family {
-        IpFamily::Ipv4 => <[u8; 4]>::try_from(group.group).ok().map(IpAddr::from),
-        IpFamily::Ipv6 => <[u8; 16]>::try_from(group.group).ok().map(IpAddr::from),
+fn parse_group(group: &IpGroup<'_>) -> Option<(IpAddr, GroupFilter, Vec<IpAddr>)> {
+    let address = parse_address(group.family, group.group)?;
+    let sources = group
+        .sources
+        .iter()
+        .map(|source| parse_address(group.family, source))
+        .collect::<Option<Vec<_>>>()?;
+    Some((address, group.filter, sources))
+}
+
+fn parse_address(family: IpFamily, bytes: &[u8]) -> Option<IpAddr> {
+    match family {
+        IpFamily::Ipv4 => <[u8; 4]>::try_from(bytes).ok().map(IpAddr::from),
+        IpFamily::Ipv6 => <[u8; 16]>::try_from(bytes).ok().map(IpAddr::from),
     }
 }

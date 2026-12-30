@@ -111,6 +111,9 @@ impl Tun {
 
     pub async fn send(&self, batch: &mut SendBatch) -> io::Result<()> {
         let count = std::mem::take(&mut batch.count);
+        if count == 0 {
+            return Ok(());
+        }
         self.device
             .send_multiple(
                 &mut batch.table,
@@ -143,7 +146,7 @@ pub fn set_mtu(journal: &mut Journal, mtu: u16) -> Result<(), ClientError> {
 
 pub fn add_address(journal: &mut Journal, prefix: IpPrefix) -> Result<(), ClientError> {
     let address = format!("{}/{}", prefix.address, prefix.prefix_len);
-    let mut arguments = vec!["address", "add", &address, "dev", TUNNEL_NAME];
+    let mut arguments = vec!["address", "replace", &address, "dev", TUNNEL_NAME];
     if prefix.address.is_ipv6() {
         arguments.push("nodad");
     }

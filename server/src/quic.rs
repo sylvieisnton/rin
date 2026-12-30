@@ -170,9 +170,13 @@ impl Router {
 
     async fn receive(&mut self, packet: &mut [u8], from: SocketAddr, stopped: bool) {
         let Ok(header) = Header::from_slice(packet, SERVER_ID_LENGTH) else {
+            if let Some(dcid) = long_header_dcid(packet) {
+                self.steering.settle(dcid);
+            }
             return;
         };
         if let Some(route) = self.routes.get(header.dcid.as_ref()) {
+            self.steering.settle(&header.dcid);
             let _ = route.try_send(Received {
                 data: packet.to_vec(),
                 from,
@@ -189,7 +193,7 @@ impl Router {
     }
 
     async fn accept(&mut self, header: &Header<'_>, packet: &[u8], from: SocketAddr) {
-        if packet.len() < MIN_INITIAL_SIZE {
+        if packet.len() < MIN_INITIAL_SIZE || header.ty == PacketType::VersionNegotiation {
             return;
         }
         if !quiche::version_is_supported(header.version) {
@@ -316,6 +320,18 @@ impl Router {
             .verify_cookie(from, &binding, now, cookie)
             .then(|| original.to_vec())
     }
+}
+
+fn long_header_dcid(packet: &[u8]) -> Option<&[u8]> {
+    let &first = packet.first()?;
+    if first & 0x80 == 0 {
+        return None;
+    }
+    let length = usize::from(*packet.get(5)?);
+    if length == 0 || length > MAX_ID_LENGTH {
+        return None;
+    }
+    packet.get(6..6 + length)
 }
 
 fn random_id() -> Option<[u8; SERVER_ID_LENGTH]> {

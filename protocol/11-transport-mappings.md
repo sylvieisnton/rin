@@ -3,7 +3,7 @@
 ## 11.1 WebSocket
 
 - Subprotocol
-    - `rin/1` by default. The server MUST select the offered subprotocol it is configured for, with no fallback unless explicitly configured. Under a camouflage profile, the subprotocol is the profile's generic token (section 5) and the server selects that token. The Rin version is negotiated inside the secure channel, not by the subprotocol string.
+    - `rin/1` by default (under profile 0). The server MUST select the offered subprotocol it is configured for, with no fallback unless explicitly configured. Under profile 1 (`https-ws`), the subprotocol MUST be the profile's generic token (section 5, never `rin/1`) and the server selects that token. The Rin version is negotiated inside the secure channel, not by the subprotocol string.
 - Messages
     - Binary messages only. Each binary message holds one Rin record, and text messages are invalid. The record header's `length` MUST equal the message length minus the header bytes. Maximum message size is enforced before allocation.
 - Origin and compression
@@ -14,7 +14,7 @@
 ## 11.2 WebTransport
 
 - The carrier is one client-initiated bidirectional QUIC stream. The first such stream after session setup carries Rin records, and the server resets any additional bidirectional stream.
-- QUIC datagrams carry Rin datagram records under QUIC's congestion and flow control.
+- QUIC datagrams carry Rin datagram records under QUIC's congestion control (RFC 9221; datagrams are not flow-controlled).
 - Session setup (HTTP/3 CONNECT, origin validation, certificate policy) is outside Rin. Standard WebPKI trust applies unless the deployment uses WebTransport certificate hashes.
 - The relay accepts a session on the path of the `webtransport` endpoint it advertises or on the profile 3 path, and answers any other request with status 404. An `Origin`, when present, MUST be in the allowlist, built as in section 11.1 from the advertised `webtransport` endpoint.
 - QUIC's stream and connection limits remain in force alongside Rin's flow control.
@@ -53,7 +53,7 @@ RIN-SEC protects only the client-to-relay hop. In both IP modes the relay can re
 ### 11.6.1 Establishment
 
 1. Use the configured HTTPS endpoint or the verified profile 2 path on the discovery origin (sections 4 and 5.12). Both endpoints MUST be configured for this POST mapping. The client MUST validate the TLS server certificate for the origin and negotiate `h2` over TLS 1.3. Failure aborts setup locally before POST, and the client MUST NOT retry over another transport.
-2. Send POST to the endpoint's authority and path with the request body left open. For an accepted POST, the server MUST send final status 200 with the response body open before waiting for `CLIENT_HELLO`. Neither side MAY buffer the full body before forwarding bytes. Both MUST omit `Content-Length` and `Content-Encoding`. The server MUST reject either header on the request with HTTP 400. The client MUST cancel the HTTP stream (`RST_STREAM` with `CANCEL`) if either header appears in the final response or if the final status is not 200, and MUST NOT follow redirects or replay the POST.
+2. Send POST to the endpoint's authority and path with the request body left open. For an accepted POST, the server MUST send final status 200 with the response body open before waiting for `CLIENT_HELLO`. An endpoint MUST NOT buffer the full body before forwarding bytes. Both MUST omit `Content-Length` and `Content-Encoding`. The server MUST reject either header on the request with HTTP 400. The client MUST cancel the HTTP stream (`RST_STREAM` with `CANCEL`) if either header appears in the final response or if the final status is not 200, and MUST NOT follow redirects or replay the POST.
 3. After 200, run section 6 with the token and proof of possession inside RIN-SEC. The client MUST offer only profile 2 and require its authenticated selection (section 5.4). HTTP success grants no IP access.
 4. For passthrough, proceed to section 11.7. For either IP mode, require the negotiated `IP` bit (0x0001) and advertised IP service (section 8). If either is missing, fail locally with `UNSUPPORTED` without opening a service stream. Request the exact granted `LEASE` and `DELIVERY` = `RELIABLE` (1) per section 9.4. This mapping has no datagram carrier, so a datagram-only request fails on the service stream with `UNSUPPORTED` (section 9.1).
 

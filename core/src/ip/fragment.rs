@@ -182,6 +182,18 @@ impl IpReassembler {
         }
         let fragment = IpFragment::parse(payload, mtu)?;
         let deadline = now + REASSEMBLY_TIMEOUT;
+        if let Some(existing) = self.packets.get_mut(&fragment.packet_id)
+            && now >= existing.deadline
+        {
+            if let Some(packet) = existing.pending.take() {
+                self.pending_count -= 1;
+                self.pending_bytes -= packet.storage();
+                existing.deadline += REASSEMBLY_TIMEOUT;
+            }
+            if now >= existing.deadline {
+                self.packets.remove(&fragment.packet_id);
+            }
+        }
         let tracked = self.packets.len();
         let entry = match self.packets.entry(fragment.packet_id) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),

@@ -26,3 +26,12 @@
 - `set_host_name` in `src/tls/mod.rs` verifies an IP address against the
   certificate's IP names and sends no SNI for it. It previously treated the
   address as a DNS name, which failed the handshake.
+- `set_quic_transport_params` in `src/tls/mod.rs` encodes into a 256-byte
+  buffer instead of 128 bytes so GREASE and Retry parameters have headroom.
+- `h3::stream::Stream` in `src/h3/stream.rs` grows `state_buf` incrementally in
+  16 KiB chunks as bytes arrive instead of resizing upfront to the declared
+  frame length.
+- `h3::qpack::Decoder::decode` in `src/h3/qpack/decoder.rs` rejects a nonzero
+  Required Insert Count because the dynamic table is not implemented.
+- `test_utils` in `src/lib.rs` and `h3::testing` in `src/h3/mod.rs` are gated
+  behind `#[cfg(test)]`.

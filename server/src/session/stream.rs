@@ -193,7 +193,7 @@ impl Streams {
     ) -> Result<(), SessionError> {
         let length = payload.len();
         let Some(stream) = self.track(session, stream_id) else {
-            return self.release(session, length);
+            return self.release(session, length as u64);
         };
         stream.peer_finished |= fin;
         match &mut stream.receiving {
@@ -220,7 +220,7 @@ impl Streams {
                         stream.stop_peer(session, stream_id, ErrorCode::INVALID_REQUEST)?;
                     }
                 }
-                self.release(session, length)
+                self.release(session, length as u64)
             }
         }
     }
@@ -229,15 +229,19 @@ impl Streams {
         &mut self,
         session: &mut Session,
         stream_id: StreamId,
+        unreceived: u64,
     ) -> Result<(), SessionError> {
         let Some(stream) = self.track(session, stream_id) else {
-            return Ok(());
+            return self.release(session, unreceived);
         };
         stream.peer_finished = true;
+        let send_open = !stream.muted;
         stream.mute();
         let unused = stream.discard();
-        reset_stream(session, stream_id, ErrorCode::NONE)?;
-        self.release(session, unused)
+        if send_open {
+            reset_stream(session, stream_id, ErrorCode::NONE)?;
+        }
+        self.release(session, (unused as u64).saturating_add(unreceived))
     }
 
     pub(super) fn stop(
@@ -246,13 +250,39 @@ impl Streams {
         stream_id: StreamId,
         code: ErrorCode,
     ) -> Result<(), SessionError> {
-        if let Some(stream) = self.track(session, stream_id) {
-            stream.mute();
-            if let Receiving::Service(task) = &mut stream.receiving {
-                task.acks = None;
-            }
+        let Some(stream) = self.track(session, stream_id) else {
+            return Ok(());
+        };
+        let send_open = !stream.muted;
+        stream.mute();
+        if let Receiving::Service(task) = &mut stream.receiving {
+            task.acks = None;
         }
-        reset_stream(session, stream_id, code)
+        if send_open {
+            reset_stream(session, stream_id, code)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn flush_data_credit(&mut self, session: &mut Session) -> Result<(), SessionError> {
+        if self.consumed != 0 {
+            session.grant_data(std::mem::take(&mut self.consumed))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn flush_stream_credit(
+        &mut self,
+        session: &mut Session,
+        stream_id: StreamId,
+    ) -> Result<(), SessionError> {
+        let Some(stream) = self.open.get_mut(&stream_id) else {
+            return Ok(());
+        };
+        if stream.credit != 0 && !stream.peer_finished {
+            session.grant_stream_data(stream_id, std::mem::take(&mut stream.credit))?;
+        }
+        Ok(())
     }
 
     pub(super) fn handle(
@@ -279,20 +309,23 @@ impl Streams {
                 if stream.credit >= STREAM_CREDIT_THRESHOLD && !stream.peer_finished {
                     session.grant_stream_data(stream_id, std::mem::take(&mut stream.credit))?;
                 }
-                return self.release(session, length);
+                return self.release(session, length as u64);
             }
             Event::Finish => stream.finish = !stream.muted,
             Event::Reject(code) => return self.reject(session, stream_id, code),
             Event::Abort(code) => {
+                let send_open = !stream.muted;
                 stream.mute();
                 let unused = stream.discard();
-                reset_stream(session, stream_id, code)?;
+                if send_open {
+                    reset_stream(session, stream_id, code)?;
+                }
                 stream.stop_peer(session, stream_id, code)?;
-                return self.release(session, unused);
+                return self.release(session, unused as u64);
             }
             Event::Done => {
                 let unused = stream.discard();
-                return self.release(session, unused);
+                return self.release(session, unused as u64);
             }
             Event::Register {
                 flow_id,
@@ -354,6 +387,7 @@ impl Streams {
         stream.sent = 0;
         if fin {
             stream.finish = false;
+            stream.muted = true;
             if let Some(code) = stream.stop.take() {
                 stream.stop_peer(session, stream_id, code)?;
             }
@@ -399,7 +433,7 @@ impl Streams {
             )?;
             stream.respond(response);
             stream.finish = !stream.muted;
-            return self.release(session, length);
+            return self.release(session, length as u64);
         }
 
         let (input_sender, input) = mpsc::unbounded_channel();
@@ -422,7 +456,7 @@ impl Streams {
         stream.early = rest.len();
         stream.pending = rest;
         stream.forward();
-        self.release(session, length)
+        self.release(session, length as u64)
     }
 
     fn reject(
@@ -443,11 +477,11 @@ impl Streams {
             stream.finish = true;
             stream.stop = Some(code);
         }
-        self.release(session, unused)
+        self.release(session, unused as u64)
     }
 
-    fn release(&mut self, session: &mut Session, length: usize) -> Result<(), SessionError> {
-        self.consumed += length as u64;
+    fn release(&mut self, session: &mut Session, length: u64) -> Result<(), SessionError> {
+        self.consumed += length;
         if self.consumed >= CREDIT_THRESHOLD {
             session.grant_data(std::mem::take(&mut self.consumed))?;
         }

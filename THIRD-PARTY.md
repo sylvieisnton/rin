@@ -2,7 +2,7 @@
 
 Rin uses third-party dependencies listed in its Cargo manifests and lockfile.
 Such dependencies and any separately licensed files remain under their own
-licenses, not under Rin's additional permissions merely by being included in the
+licenses, not under Rin's first-party licenses merely by being included in the
 project.
 
 Before any release, inventory direct and transitive dependencies for the
@@ -15,11 +15,14 @@ notices to the release package as appropriate.
 
 | Path | Origin | License |
 |---|---|---|
-| `third_party/quiche` | `svipall-quic` 2.11.0 from crates.io (https://github.com/illien-dev/svipall), a patched copy of Cloudflare `quiche` 0.24.9 | BSD-2-Clause, text in `third_party/quiche/COPYING` |
+| `third_party/quiche` | `svipall-quic` 2.11.0 from crates.io (https://github.com/illien-dev/svipall), a patched copy of Cloudflare `quiche` 0.24.9 | BSD-2-Clause AND BSD-3-Clause (Cloudflare `third_party/quiche/COPYING`, Google notice in `src/minmax.rs`, Chromium BSD-3-Clause headers in `src/recovery/gcongestion/`) |
 
 The origin and the Rin changes are recorded in `third_party/quiche/UPSTREAM.md`
-and `third_party/quiche/PATCHES.md`. Binary distributions must reproduce the
-license text in `COPYING`.
+and `third_party/quiche/PATCHES.md`. Binary distributions must reproduce
+`COPYING` together with the Google notice in `src/minmax.rs` and the Chromium
+BSD-3-Clause notice/license text referenced by `src/recovery/gcongestion/` (the
+upstream Chromium `LICENSE` file is not yet vendored in `third_party/quiche/`
+and must be included before distributing binaries).
 
 ## Build-time headers
 

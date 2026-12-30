@@ -55,7 +55,7 @@ The OK response's `config` is a TLV sequence of at most 65536 bytes:
 | 0x0e | PREFIX | `family:u8 \| prefix_len:u8 \| flags:u8 \| prefix` |
 | 0x0f | CLEAR | nonempty varint type list (`CONFIG_UPDATE` only) |
 
-`REQUIRE`, `MTU`, `DELIVERY`, `MAX_DATAGRAM_SIZE`, `LEASE_EXPIRY`, and `SERVER_NAME` are singletons. The remaining types are repeatable. A type named in `REQUIRE` MUST be understood and present in the same sequence. `DELIVERY`, when present, is the selected mode (1 or 2), not `AUTO`. A configuration sequence carries at most 256 `GROUP` values, 256 `ROUTE` values, and 8 `ADDRESS` values per address family (section 2.4).
+`REQUIRE`, `MTU`, `DELIVERY`, `MAX_DATAGRAM_SIZE`, `LEASE_EXPIRY`, `SERVER_NAME`, and `CLEAR` are singletons. The remaining types are repeatable. A type named in `REQUIRE` MUST be understood and present in the same sequence. An initial IP OK `config` MUST contain `MTU`, `DELIVERY`, and at least one `ADDRESS`. `DELIVERY`, when present, is the selected mode (1 or 2), not `AUTO`. A configuration sequence carries at most 256 `GROUP` values, 256 `ROUTE` values, and 8 `ADDRESS` values per address family (section 2.4).
 
 `family` is 1 for IPv4 (4-byte address) and 2 for IPv6 (16-byte address). Address flags are 0x01 preferred, 0x02 deprecated, and 0x04 temporary. Prefix flags are 0x01 on-link, 0x02 autonomous, and 0x04 no-default.
 
@@ -150,7 +150,7 @@ Sending a complete packet larger than the negotiated maximum datagram size is a 
 
 ## 10.6 Validation and forwarding policy
 
-The relay validates every uplink packet before forwarding:
+The relay validates every forwarded packet before forwarding:
 - IPv4
     - Version 4, IHL at least 5, total length matching the tunnel length, valid header checksum (unless explicitly configured to pass unchecked), and well-formed options. Source routing options (LSRR/SSRR) are rejected.
 - IPv6
@@ -159,7 +159,7 @@ The relay validates every uplink packet before forwarding:
     - IPv4-mapped IPv6 addresses (`::ffff:0:0/96`) are rejected as source or destination.
     - Source and destination MUST NOT be unspecified, loopback, multicast source, broadcast source, or otherwise invalid for the direction.
     - Packet length is at most the interface MTU.
-    - Uplink source and downlink destination MUST be one of the lease's assigned addresses.
+    - Uplink source MUST be one of the lease's assigned addresses. Downlink destination MUST be one of the lease's assigned addresses, a joined multicast group, or an allowed broadcast address.
     - Uplink destination MUST fall within an allowed remote prefix, a joined multicast group, or an allowed broadcast address. Downlink source MUST fall within an allowed remote prefix and MUST NOT be a reserved client address.
     - No packet is forwarded between two leases or two client addresses.
 

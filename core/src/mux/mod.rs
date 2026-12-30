@@ -230,6 +230,9 @@ impl Mux {
     }
 
     pub fn reset_stream(&mut self, stream_id: StreamId) -> Result<u64, MuxError> {
+        if self.closed {
+            return Err(MuxError::ConnectionClosed);
+        }
         let final_size = {
             let stream = self
                 .streams
@@ -239,7 +242,7 @@ impl Mux {
                 .send
                 .as_mut()
                 .ok_or(MuxError::StreamState { stream_id })?;
-            if send.reset {
+            if send.is_closed() {
                 return Err(MuxError::StreamState { stream_id });
             }
             send.reset = true;
@@ -425,22 +428,36 @@ impl Mux {
                 incremental,
             } => {
                 let stream_id = StreamId::new(stream_id);
-                if let Some(stream) = self.streams.get_mut(&stream_id.value()) {
-                    stream.priority = Priority {
-                        urgency,
-                        incremental,
-                    };
+                if self.is_retired(stream_id) {
+                    return Ok(MuxEvent::Ignored);
                 }
+                let stream = self
+                    .streams
+                    .get_mut(&stream_id.value())
+                    .ok_or(MuxError::StreamState { stream_id })?;
+                stream.priority = Priority {
+                    urgency,
+                    incremental,
+                };
                 Ok(MuxEvent::Priority {
                     stream_id,
                     urgency,
                     incremental,
                 })
             }
-            Frame::StreamDataBlocked { stream_id, limit } => Ok(MuxEvent::StreamDataBlocked {
-                stream_id: StreamId::new(stream_id),
-                limit,
-            }),
+            Frame::StreamDataBlocked { stream_id, limit } => {
+                let stream_id = StreamId::new(stream_id);
+                if !self.has_recv_side(stream_id) {
+                    return Err(MuxError::StreamState { stream_id });
+                }
+                if self.is_retired(stream_id) {
+                    return Ok(MuxEvent::Ignored);
+                }
+                if !self.streams.contains_key(&stream_id.value()) {
+                    return Err(MuxError::StreamState { stream_id });
+                }
+                Ok(MuxEvent::StreamDataBlocked { stream_id, limit })
+            }
             Frame::DataBlocked { limit } => Ok(MuxEvent::DataBlocked { limit }),
             Frame::Unknown { .. } => Ok(MuxEvent::Ignored),
         }
@@ -475,7 +492,7 @@ impl Mux {
                     stream_id: Some(stream_id),
                 })?;
             if let Some(final_size) = recv.final_size {
-                if end > final_size {
+                if end > final_size || (fin && end != final_size) {
                     return Err(MuxError::FinalSize {
                         stream_id,
                         expected: final_size,
@@ -534,6 +551,7 @@ impl Mux {
         if self.is_retired(stream_id) && self.has_recv_side(stream_id) {
             return Ok(MuxEvent::Ignored);
         }
+        let mut unreceived = 0;
         {
             let stream = self
                 .streams
@@ -574,12 +592,17 @@ impl Mux {
                     return Err(MuxError::FlowControl { stream_id: None });
                 }
                 self.recv_data_used = connection_end;
+                unreceived = delta;
             }
             recv.final_size = Some(final_size);
             recv.reset = true;
         }
         self.mark_closed_if_done(stream_id);
-        Ok(MuxEvent::StreamReset { stream_id, code })
+        Ok(MuxEvent::StreamReset {
+            stream_id,
+            code,
+            unreceived,
+        })
     }
 
     fn receive_stop_sending(

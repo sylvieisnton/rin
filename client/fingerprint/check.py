@@ -304,7 +304,7 @@ def main():
 
     print(version)
     if arguments.update:
-        header = KNOWN_GAPS.read_text().splitlines()[:3]
+        header = [line for line in KNOWN_GAPS.read_text().splitlines() if line.startswith("#")]
         KNOWN_GAPS.write_text("\n".join(header + drift) + "\n")
         print(f"recorded {len(drift)} gaps")
         return 0

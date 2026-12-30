@@ -1,6 +1,7 @@
 use crate::error::ErrorCode;
 use crate::frame::{Direction, Frame, Urgency};
 use crate::mux::{MuxError, StreamId};
+use crate::params::FEATURE_STREAM_PRIORITY;
 use crate::service::ServiceId;
 use crate::varint;
 
@@ -59,6 +60,12 @@ impl Session {
             }
             return Ok(());
         }
+        let capacity = self.mux_mut()?.send_capacity(stream_id)?;
+        if u64::try_from(payload.len()).unwrap_or(u64::MAX) > capacity {
+            return Err(SessionError::Mux(MuxError::FlowControl {
+                stream_id: Some(stream_id),
+            }));
+        }
         while !payload.is_empty() {
             let capacity = self.mux_mut()?.send_capacity(stream_id)?;
             if capacity == 0 {
@@ -66,10 +73,13 @@ impl Session {
                     stream_id: Some(stream_id),
                 }));
             }
-            let take = payload.len().min(capacity as usize).min(super::data_budget(
-                stream_id.value(),
-                self.data_frame_budget(),
-            ));
+            let take = payload
+                .len()
+                .min(usize::try_from(capacity).unwrap_or(usize::MAX))
+                .min(super::data_budget(
+                    stream_id.value(),
+                    self.data_frame_budget(),
+                ));
             let chunk = &payload[..take];
             let last = take == payload.len();
             self.mux_mut()?.send_data(stream_id, chunk, fin && last)?;
@@ -108,8 +118,16 @@ impl Session {
         stream_id: StreamId,
         code: ErrorCode,
     ) -> Result<(), SessionError> {
-        if self.is_stream_closed(stream_id) {
+        let has_recv =
+            stream_id.direction() == Direction::Bidirectional || stream_id.initiator() != self.role;
+        if !has_recv {
+            return Err(SessionError::Mux(MuxError::StreamState { stream_id }));
+        }
+        if self.mux_mut()?.is_retired(stream_id) {
             return Ok(());
+        }
+        if self.mux_mut()?.stream(stream_id).is_none() {
+            return Err(SessionError::Mux(MuxError::StreamState { stream_id }));
         }
         self.queue_frame(Frame::StopSending {
             stream_id: stream_id.value(),
@@ -163,6 +181,9 @@ impl Session {
         urgency: Urgency,
         incremental: bool,
     ) -> Result<(), SessionError> {
+        if self.negotiated_features & FEATURE_STREAM_PRIORITY == 0 {
+            return Err(SessionError::UnofferedFeatures);
+        }
         if self.mux_mut()?.is_retired(stream_id) {
             return Ok(());
         }

@@ -192,6 +192,7 @@ pub struct Routes {
     ipv4: bool,
     ipv6: bool,
     excluded: HashSet<(IpAddr, u8)>,
+    pinned: HashSet<IpAddr>,
 }
 
 impl Routes {
@@ -200,12 +201,34 @@ impl Routes {
         journal: &mut Journal,
         routes: &[TunnelRoute],
     ) -> Result<(), ClientError> {
-        self.ipv4 |= routes
+        self.ipv4 = routes
             .iter()
             .any(|route| route.destination.address.is_ipv4());
-        self.ipv6 |= routes
+        self.ipv6 = routes
             .iter()
             .any(|route| route.destination.address.is_ipv6());
+        let stale: Vec<(IpAddr, u8)> = self
+            .excluded
+            .iter()
+            .copied()
+            .filter(|(address, _)| !self.carries(*address))
+            .collect();
+        for (address, prefix_len) in stale {
+            let destination = format!("{address}/{prefix_len}");
+            remove_rule(
+                journal,
+                family(address),
+                &[
+                    "to",
+                    &destination,
+                    "priority",
+                    EXCLUSION_PRIORITY,
+                    "lookup",
+                    "main",
+                ],
+            )?;
+            self.excluded.remove(&(address, prefix_len));
+        }
         for route in routes {
             add_route(journal, route.destination, route.metric)?;
             let rules = TunnelRules::new(route.destination);
@@ -221,7 +244,12 @@ impl Routes {
         route: TunnelRoute,
         remaining: &[TunnelRoute],
     ) -> Result<(), ClientError> {
-        delete_route(route)?;
+        let is_pinned = route.metric == 0
+            && route.destination == host_prefix(route.destination.address)
+            && self.pinned.contains(&route.destination.address);
+        if !is_pinned {
+            delete_route(route)?;
+        }
         if remaining
             .iter()
             .any(|other| other.destination == route.destination)
@@ -262,19 +290,22 @@ impl Routes {
         Ok(())
     }
 
-    pub fn pin(&self, journal: &mut Journal, address: IpAddr) -> Result<(), ClientError> {
+    pub fn pin(&mut self, journal: &mut Journal, address: IpAddr) -> Result<(), ClientError> {
         let prefix = host_prefix(address);
         add_route(journal, prefix, 0)?;
         let destination = format!("{}/{}", prefix.address, prefix.prefix_len);
-        add_rule(journal, family(address), &pin_rule(&destination))
+        add_rule(journal, family(address), &pin_rule(&destination))?;
+        self.pinned.insert(address);
+        Ok(())
     }
 
     pub fn unpin(
-        &self,
+        &mut self,
         journal: &mut Journal,
         address: IpAddr,
         remaining: &[TunnelRoute],
     ) -> Result<(), ClientError> {
+        self.pinned.remove(&address);
         let prefix = host_prefix(address);
         let destination = format!("{}/{}", prefix.address, prefix.prefix_len);
         remove_rule(journal, family(address), &pin_rule(&destination))?;

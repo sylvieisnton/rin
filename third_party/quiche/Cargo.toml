@@ -2,7 +2,7 @@
 name = "svipall-quic"
 version = "2.11.0"
 edition = "2021"
-license = "BSD-2-Clause"
+license = "BSD-2-Clause AND BSD-3-Clause"
 description = "QUIC and HTTP/3: a vendored quiche linked against the btls-sys BoringSSL"
 publish = false
 

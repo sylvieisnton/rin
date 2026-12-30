@@ -63,9 +63,19 @@ pub fn x25519_public(private: &[u8; 32]) -> [u8; 32] {
     x25519(*private, x25519_dalek::X25519_BASEPOINT_BYTES)
 }
 
+pub(crate) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter()
+        .zip(right)
+        .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+        == 0
+}
+
 pub fn x25519_shared(private: &[u8; 32], peer_public: &[u8; 32]) -> Result<[u8; 32], CryptoError> {
     let shared = x25519(*private, *peer_public);
-    if shared == [0u8; 32] {
+    if shared.iter().fold(0u8, |acc, &byte| acc | byte) == 0 {
         Err(CryptoError::NonContributory)
     } else {
         Ok(shared)

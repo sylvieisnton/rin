@@ -23,6 +23,7 @@ pub enum SessionEvent {
     StreamReset {
         stream_id: StreamId,
         code: ErrorCode,
+        unreceived: u64,
     },
     StopSending {
         stream_id: StreamId,
@@ -91,7 +92,15 @@ impl SessionEvent {
                 opened,
                 payload: payload.to_vec(),
             },
-            MuxEvent::StreamReset { stream_id, code } => Self::StreamReset { stream_id, code },
+            MuxEvent::StreamReset {
+                stream_id,
+                code,
+                unreceived,
+            } => Self::StreamReset {
+                stream_id,
+                code,
+                unreceived,
+            },
             MuxEvent::StopSending { stream_id, code } => Self::StopSending { stream_id, code },
             MuxEvent::Ping { nonce, ack } => Self::Ping { nonce, ack },
             MuxEvent::GoAway {

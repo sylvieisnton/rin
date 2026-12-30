@@ -92,6 +92,10 @@ impl Decoder {
         let req_insert_count = decode_int(&mut b, 8)?;
         let base = decode_int(&mut b, 7)?;
 
+        if req_insert_count != 0 {
+            return Err(Error::InvalidHeaderValue);
+        }
+
         trace!("Header count={req_insert_count} base={base}");
 
         while b.cap() > 0 {

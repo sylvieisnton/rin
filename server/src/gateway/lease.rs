@@ -11,7 +11,7 @@ use rin_core::{
 use tokio::sync::mpsc;
 use tokio::task;
 
-use crate::policy::is_public;
+use crate::policy::{is_local, is_public};
 
 use super::config::{LeaseConfig, host_prefix};
 use super::upstream::Tunnel;
@@ -200,7 +200,7 @@ impl Lease {
     }
 
     fn reachable(&self, address: IpAddr) -> bool {
-        is_public(address)
+        (is_public(address) && !is_local(address))
             || self
                 .config
                 .exceptions
@@ -219,7 +219,12 @@ fn is_icmp_error(packet: &[u8]) -> bool {
     match packet.first().map(|first| first >> 4) {
         Some(4) => {
             let header = usize::from(packet[0] & 0x0f) * 4;
-            packet.get(9) == Some(&ICMPV4) && matches!(packet.get(header), Some(3 | 11 | 12))
+            let first_fragment = packet
+                .get(6..8)
+                .is_some_and(|flags| u16::from_be_bytes([flags[0], flags[1]]) & 0x1fff == 0);
+            first_fragment
+                && packet.get(9) == Some(&ICMPV4)
+                && matches!(packet.get(header), Some(3 | 11 | 12))
         }
         Some(6) => {
             packet.get(6) == Some(&ICMPV6) && matches!(packet.get(IPV6_HEADER_SIZE), Some(1..=4))

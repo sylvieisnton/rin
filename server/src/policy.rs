@@ -125,6 +125,6 @@ fn is_public_v6(address: Ipv6Addr) -> bool {
     within(GLOBAL_V6) && !SPECIAL_V6.into_iter().any(within)
 }
 
-fn is_local(address: IpAddr) -> bool {
+pub(crate) fn is_local(address: IpAddr) -> bool {
     UdpSocket::bind((address, 0)).is_ok()
 }

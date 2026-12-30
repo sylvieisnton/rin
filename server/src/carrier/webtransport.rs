@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use quiche::h3::{self, NameValue};
 use quiche::{RecvInfo, Shutdown};
-use rin_core::{ProfilePolicy, Reader, varint};
+use rin_core::{ProfilePolicy, ReadError, Reader, varint};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, watch};
@@ -24,6 +24,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const LINGER: Duration = Duration::from_secs(1);
 const PIPE_SIZE: usize = 256 * 1024;
 const CHUNK_SIZE: usize = 65_536;
+const MAX_HEADER_SECTION_SIZE: u64 = 16_384;
 const MAX_DATAGRAM_RECORD_SIZE: u32 = 1472;
 const QUEUED_DATAGRAMS: usize = 256;
 const STREAM_SIGNAL: u64 = 0x41;
@@ -163,6 +164,7 @@ async fn establish(
     stopping: &mut watch::Receiver<bool>,
 ) -> Option<Tunnel> {
     let mut config = h3::Config::new().ok()?;
+    config.set_max_field_section_size(MAX_HEADER_SECTION_SIZE);
     config.enable_extended_connect(true);
     config
         .set_additional_settings(vec![(SETTING_ENABLE_WEBTRANSPORT, 1)])
@@ -204,7 +206,11 @@ async fn establish(
             if *data.get_or_insert(stream) != stream {
                 continue;
             }
-            let (length, finished) = link.connection.stream_recv(stream, &mut chunk).ok()?;
+            let (length, finished) = match link.connection.stream_recv(stream, &mut chunk) {
+                Ok(received) => received,
+                Err(quiche::Error::Done) => continue,
+                Err(_) => return None,
+            };
             received.extend_from_slice(&chunk[..length]);
             if finished {
                 return None;
@@ -291,8 +297,15 @@ fn authorize(
 
 fn prefix_length(input: &[u8], session: u64) -> Option<Option<usize>> {
     let mut reader = Reader::new(input);
-    let (Ok(signal), Ok(id)) = (reader.read_varint(), reader.read_varint()) else {
-        return Some(None);
+    let signal = match reader.read_varint() {
+        Ok(signal) => signal,
+        Err(ReadError::Truncated) => return Some(None),
+        Err(_) => return None,
+    };
+    let id = match reader.read_varint() {
+        Ok(id) => id,
+        Err(ReadError::Truncated) => return Some(None),
+        Err(_) => return None,
     };
     (signal == STREAM_SIGNAL && id == session).then(|| Some(input.len() - reader.remaining()))
 }

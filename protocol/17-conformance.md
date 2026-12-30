@@ -61,17 +61,17 @@ IP reliable capsule containing a 20-byte IPv4 header (IHL 5, total length 20):
 
 ```text
 14 45 00 00 14 00 00 00 00 40 01 f6 e5 c0 00 02 02 c0 00 02 01
-|  |  |  |  |  |  |  |  |  |  |  |  |           |
-|  |  |  |  |  |  |  |  |  |  |  |  destination 192.0.2.1
-|  |  |  |  |  |  |  |  |  |  |  source 192.0.2.2
-|  |  |  |  |  |  |  |  |  |  header checksum 0xf6e5
-|  |  |  |  |  |  |  |  |  protocol 1 (ICMP)
-|  |  |  |  |  |  |  |  TTL 64
-|  |  |  |  |  |  |  total length 20
-|  |  |  |  |  |  identification 0
-|  |  |  |  |  flags/fragment offset 0
-|  |  |  |  DSCP/ECN 0
-|  |  |  version 4, IHL 5
+|  |  |  |     |     |     |  |  |     |           |
+|  |  |  |     |     |     |  |  |     |           destination 192.0.2.1
+|  |  |  |     |     |     |  |  |     source 192.0.2.2
+|  |  |  |     |     |     |  |  header checksum 0xf6e5
+|  |  |  |     |     |     |  protocol 1 (ICMP)
+|  |  |  |     |     |     TTL 64
+|  |  |  |     |     flags/fragment offset 0
+|  |  |  |     identification 0
+|  |  |  total length 20
+|  |  DSCP/ECN 0
+|  version 4, IHL 5
 capsule length=20 (varint)
 ```
 

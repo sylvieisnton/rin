@@ -2,7 +2,7 @@
 
 ## 14.1 What RIN-SEC protects
 
-RIN-SEC protects the client-to-relay hop with server authentication, client proof of possession, credential confidentiality, record integrity, and forward secrecy. The relay is an authorized party that terminates the secure channel and forwards traffic, so it can see IP headers and TCP or UDP destination names and ports. It cannot see application TLS contents carried inside IP packets.
+RIN-SEC protects the client-to-relay hop with server authentication, credential confidentiality, record integrity, and forward secrecy. Token authentication also requires client proof of possession. Anonymous access, when explicitly permitted, does not authenticate the client (section 6.3.2). The relay is an authorized party that terminates the secure channel and forwards traffic, so it can see IP headers and TCP or UDP destination names and ports. It cannot see application TLS contents carried inside IP packets.
 
 End-to-end security is the application's responsibility. TLS, QUIC, or IPsec inside the tunnel can protect application contents from the relay, but does not hide the addresses and other routing metadata the relay needs to forward that traffic.
 
@@ -11,7 +11,7 @@ End-to-end security is the application's responsibility. TLS, QUIC, or IPsec ins
 | Threat | Mitigation |
 | --- | --- |
 | Passive carrier observer | AEAD after handshake, token and client key encrypted in CLIENT_HELLO |
-| Active modification | AEAD, signed server transcript, no unauthenticated mode |
+| Active modification | AEAD, signed server transcript, mandatory server authentication |
 | Server impersonation | Pinned or HTTPS-authenticated Ed25519 identity key |
 | Token theft and replay | `cnf` proof of possession, fresh ephemeral per CLIENT_HELLO, `jti` revocation |
 | Handshake replay | Fresh client and server ephemerals, keys bound to transcript |
@@ -26,7 +26,7 @@ End-to-end security is the application's responsibility. TLS, QUIC, or IPsec ins
 
 Implementations MUST:
 - Use a cryptographically secure random number generator for ephemeral keys, nonces, and tokens.
-- Never reuse a `client_eph` and `client_nonce` pair or an AEAD nonce with the same key.
+- Never reuse `client_eph` or `client_nonce`, or an AEAD nonce with the same key.
 - Delete old traffic secrets after rekeying and old ephemeral private keys after the handshake.
 - Use constant-time comparison for tags, signatures, and token checks if the library does not already.
 - Use vetted libraries for X25519, Ed25519, SHA-256, HKDF, and ChaCha20-Poly1305.

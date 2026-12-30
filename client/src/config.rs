@@ -191,9 +191,9 @@ impl Endpoint {
                     None => (authority, None),
                 };
                 let valid_host = !host.is_empty()
-                    && host
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'));
+                    && host.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_')
+                    });
                 if !valid_host {
                     return None;
                 }
@@ -611,7 +611,7 @@ impl RawVpn {
         if self.lease.is_empty() {
             return Err(ClientError::InvalidLease);
         }
-        if let Some(mtu) = self.mtu.filter(|mtu| *mtu < MIN_INTERFACE_MTU) {
+        if let Some(mtu) = self.mtu.filter(|mtu| *mtu != 0 && *mtu < MIN_INTERFACE_MTU) {
             return Err(ClientError::InvalidMtu { mtu });
         }
         let invalid_group = self.groups.iter().find(|group| !group.is_multicast());

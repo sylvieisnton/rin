@@ -6,6 +6,7 @@ All values are assigned by this document or by future registrations.
 
 | Range | Use |
 | --- | --- |
+| 0x00 | Reserved, critical |
 | 0x01-0x07 | Defined in section 6.3 |
 | 0x08-0x7f | Reserved, critical |
 | 0x80, 0x82-0xff | Extension-defined |
@@ -25,6 +26,7 @@ All values are assigned by this document or by future registrations.
 
 | Range | Use |
 | --- | --- |
+| 0x00 | Reserved |
 | 0x01-0x05 | Core services (section 9.1) |
 | 0x06-0x7f | Reserved |
 | 0x80+ | Extension-defined |
@@ -39,7 +41,7 @@ Defined in section 8.1. 0x00-0x09 and 0x0b-0x10 are assigned, 0x0a and 0x11-0x7f
 
 ## 16.6 IP configuration TLV types
 
-Defined in section 10.3. 0x00 and 0x02-0x0f are assigned, 0x01 and 0x10-0x7f are reserved, and 0x80+ are extension-defined.
+Defined in sections 9.4 and 10.3. 0x00 and 0x02-0x0f are assigned in IP configurations, 0x01 is `LEASE` (request-only, section 9.4), 0x10-0x7f are reserved, and 0x80+ are extension-defined.
 
 ## 16.7 Feature bits
 

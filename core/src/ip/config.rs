@@ -158,10 +158,11 @@ impl<'a> IpConfigEntry<'a> {
                 Self::MaxDatagramSize(u32::from_be_bytes(read_array(&mut reader)?))
             }
             LEASE_EXPIRY => Self::LeaseExpiry(reader.read_u64()?),
-            SERVER_NAME => Self::ServerName(
-                core::str::from_utf8(reader.read_bytes()?)
-                    .map_err(|_| ConfigError::InvalidString)?,
-            ),
+            SERVER_NAME => {
+                return Ok(Some(Self::ServerName(
+                    core::str::from_utf8(value).map_err(|_| ConfigError::InvalidString)?,
+                )));
+            }
             DNS_SERVER => Self::DnsServer {
                 address: read_tagged_address(&mut reader)?,
                 port: read_u16(&mut reader)?,
@@ -238,7 +239,6 @@ impl<'a> IpConfigEntry<'a> {
                 LEASE_EXPIRY
             }
             Self::ServerName(name) => {
-                varint::encode_into(name.len() as u64, &mut value)?;
                 value.extend_from_slice(name.as_bytes());
                 SERVER_NAME
             }

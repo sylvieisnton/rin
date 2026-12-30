@@ -10,6 +10,7 @@
 #define MAX_ENTRIES 4096
 #define MAX_ID_LENGTH 20
 #define MIN_INITIAL_ID_LENGTH 8
+#define MIN_INITIAL_SIZE 1200
 #define SERVER_ID_LENGTH 16
 #define LONG_HEADER 0x80
 #define PACKET_TYPE_MASK 0x30
@@ -106,6 +107,8 @@ int steer(struct sk_reuseport_md *context)
 
         if (bpf_skb_load_bytes(context, payload + 1, &version, sizeof(version)))
             return SK_DROP;
+        if (version == 0)
+            return SK_DROP;
         if (bpf_ntohl(version) != QUIC_VERSION_1)
             return SK_PASS;
         if (bpf_skb_load_bytes(context, payload + 5, &length, sizeof(length)))
@@ -118,7 +121,9 @@ int steer(struct sk_reuseport_md *context)
         if (bpf_skb_load_bytes(context, payload + 6, id.bytes, size))
             return SK_DROP;
         id.length = size;
-        initial = (first & PACKET_TYPE_MASK) == INITIAL_PACKET && size >= MIN_INITIAL_ID_LENGTH;
+        initial = (first & PACKET_TYPE_MASK) == INITIAL_PACKET
+            && size >= MIN_INITIAL_ID_LENGTH
+            && context->len >= payload + MIN_INITIAL_SIZE;
     } else {
         if (bpf_skb_load_bytes(context, payload + 1, id.bytes, SERVER_ID_LENGTH))
             return SK_DROP;

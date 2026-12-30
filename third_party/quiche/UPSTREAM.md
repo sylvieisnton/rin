@@ -4,7 +4,7 @@
 |---|---|
 | Base | `quiche` 0.24.9 from crates.io |
 | Copied from | `svipall-quic` 2.11.0 from crates.io (https://github.com/illien-dev/svipall) |
-| License | BSD-2-Clause, text in `COPYING` |
+| License | BSD-2-Clause AND BSD-3-Clause (Cloudflare `COPYING`, Google notice in `src/minmax.rs`, Chromium BSD-3-Clause headers in `src/recovery/gcongestion/`) |
 
 The package keeps the name `svipall-quic` and the library name `quiche`. It is
 not a member of the Rin workspace.

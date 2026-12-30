@@ -10,6 +10,7 @@ pub const MAX_EARLY_DATA_SIZE: usize = 16_384;
 pub const MAX_DETAIL_SIZE: usize = 1024;
 pub const MAX_UDP_PAYLOAD_SIZE: usize = 65_535;
 
+pub const IP_PARAM_REQUIRE: u64 = 0x00;
 pub const IP_PARAM_LEASE: u64 = 0x01;
 pub const IP_PARAM_MTU: u64 = 0x02;
 pub const IP_PARAM_DELIVERY: u64 = 0x03;
@@ -120,6 +121,9 @@ impl<'a> Response<'a> {
                 code: code.to_wire(),
             });
         }
+        if status == ResponseStatus::Error && code == ErrorCode::NONE {
+            return Err(ServiceError::ZeroCodeOnError);
+        }
         Ok(Self {
             status,
             code,
@@ -129,6 +133,12 @@ impl<'a> Response<'a> {
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.detail.len() > MAX_DETAIL_SIZE
+            || (self.status == ResponseStatus::Ok && self.code != ErrorCode::NONE)
+            || (self.status == ResponseStatus::Error && self.code == ErrorCode::NONE)
+        {
+            return Err(EncodeError::ValueTooLarge);
+        }
         out.push(self.status.to_u8());
         varint::encode_into(self.code.to_wire(), out)?;
         put_bytes(out, self.detail.as_bytes())?;
@@ -206,10 +216,15 @@ pub fn valid_dns_name(name: &str) -> bool {
     if name.is_empty() || name.len() > 255 || name.ends_with('.') {
         return false;
     }
-    if !name.is_ascii() || name.bytes().any(|byte| byte.is_ascii_uppercase()) {
-        return false;
-    }
-    name.split('.').all(|label| !label.is_empty())
+    name.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +238,9 @@ impl<'a> TcpRequest<'a> {
         let mut reader = Reader::new(input);
         let host = Host::parse(&mut reader)?;
         let port = read_u16(&mut reader)?;
+        if port == 0 {
+            return Err(ServiceError::InvalidPort);
+        }
         let early_data = reader.rest();
         if early_data.len() > MAX_EARLY_DATA_SIZE {
             return Err(ServiceError::EarlyDataTooLarge {
@@ -241,6 +259,9 @@ impl<'a> TcpRequest<'a> {
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.port == 0 {
+            return Err(EncodeError::ValueTooLarge);
+        }
         self.host.encode(out)?;
         out.extend_from_slice(&self.port.to_be_bytes());
         Ok(())
@@ -285,6 +306,9 @@ impl<'a> UdpRequest<'a> {
         let mut reader = Reader::new(input);
         let host = Host::parse(&mut reader)?;
         let port = read_u16(&mut reader)?;
+        if port == 0 {
+            return Err(ServiceError::InvalidPort);
+        }
         let delivery = reader.read_u8()?;
         let delivery = DeliveryMode::from_u8(delivery)
             .ok_or(ServiceError::InvalidDelivery { value: delivery })?;
@@ -297,6 +321,9 @@ impl<'a> UdpRequest<'a> {
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.port == 0 {
+            return Err(EncodeError::ValueTooLarge);
+        }
         self.host.encode(out)?;
         out.extend_from_slice(&self.port.to_be_bytes());
         out.push(self.delivery.to_u8());
@@ -482,10 +509,19 @@ impl<'a> IpRequest<'a> {
         let params = reader.read_bytes()?;
         expect_end(&reader)?;
         let mut request = Self::default();
+        let mut seen = 0u8;
+        let mut required: Option<&[u8]> = None;
         for pair in pairs(params) {
             let pair = pair.map_err(ServiceError::MalformedTlv)?;
             let (ty, value) = pair.into_parts();
             match ty {
+                IP_PARAM_REQUIRE => {
+                    if required.is_some() {
+                        return Err(ServiceError::DuplicateIpParam { ty });
+                    }
+                    required = Some(value);
+                    seen |= 1 << IP_PARAM_REQUIRE;
+                }
                 IP_PARAM_LEASE => {
                     if request.lease.is_some() {
                         return Err(ServiceError::DuplicateIpParam { ty });
@@ -493,6 +529,7 @@ impl<'a> IpRequest<'a> {
                     request.lease = Some(
                         core::str::from_utf8(value).map_err(|_| ServiceError::InvalidLeaseUtf8)?,
                     );
+                    seen |= 1 << IP_PARAM_LEASE;
                 }
                 IP_PARAM_MTU => {
                     if request.mtu.is_some() {
@@ -503,6 +540,7 @@ impl<'a> IpRequest<'a> {
                         return Err(ServiceError::InvalidMtu { mtu });
                     }
                     request.mtu = Some(mtu);
+                    seen |= 1 << IP_PARAM_MTU;
                 }
                 IP_PARAM_DELIVERY => {
                     if request.delivery.is_some() {
@@ -513,6 +551,7 @@ impl<'a> IpRequest<'a> {
                         DeliveryMode::from_u8(value)
                             .ok_or(ServiceError::InvalidDelivery { value })?,
                     );
+                    seen |= 1 << IP_PARAM_DELIVERY;
                 }
                 IP_PARAM_GROUP => {
                     if request.groups.len() == MAX_GROUPS {
@@ -529,8 +568,20 @@ impl<'a> IpRequest<'a> {
                             }
                             error => error,
                         })?);
+                    seen |= 1 << IP_PARAM_GROUP;
                 }
                 _ => {}
+            }
+        }
+        if let Some(value) = required {
+            let mut req_reader = Reader::new(value);
+            while !req_reader.is_empty() {
+                let ty = req_reader
+                    .read_varint()
+                    .map_err(ServiceError::MalformedTlv)?;
+                if ty > IP_PARAM_GROUP || seen & (1 << ty) == 0 {
+                    return Err(ServiceError::MissingRequiredIpParam { ty });
+                }
             }
         }
         Ok(request)
@@ -626,6 +677,9 @@ impl<'a> ExtensionRequest<'a> {
         let version = read_u16(&mut reader)?;
         let metadata = reader.read_bytes()?;
         expect_end(&reader)?;
+        if !crate::params::valid_extension_name(name) {
+            return Err(ServiceError::InvalidExtensionName);
+        }
         Ok(Self {
             name,
             version,
@@ -634,6 +688,9 @@ impl<'a> ExtensionRequest<'a> {
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if !crate::params::valid_extension_name(self.name) {
+            return Err(EncodeError::ValueTooLarge);
+        }
         put_bytes(out, self.name)?;
         out.extend_from_slice(&self.version.to_be_bytes());
         put_bytes(out, self.metadata)
@@ -768,6 +825,8 @@ pub enum ServiceError {
         len: usize,
     },
     InvalidHostName,
+    InvalidPort,
+    InvalidExtensionName,
     InvalidDelivery {
         value: u8,
     },
@@ -782,6 +841,9 @@ pub enum ServiceError {
     DuplicateIpParam {
         ty: u64,
     },
+    MissingRequiredIpParam {
+        ty: u64,
+    },
     MalformedTlv(ReadError),
     InvalidGroup,
     TooManyIpGroups,
@@ -792,6 +854,7 @@ pub enum ServiceError {
     NonzeroCodeOnOk {
         code: u64,
     },
+    ZeroCodeOnError,
     DetailTooLong {
         len: usize,
     },
@@ -810,16 +873,20 @@ impl ServiceError {
             | Self::InvalidHostType { .. }
             | Self::InvalidHostLength { .. }
             | Self::InvalidHostName
+            | Self::InvalidPort
+            | Self::InvalidExtensionName
             | Self::InvalidDelivery { .. }
             | Self::InvalidTlvLength { .. }
             | Self::InvalidMtu { .. }
             | Self::DuplicateIpParam { .. }
+            | Self::MissingRequiredIpParam { .. }
             | Self::MalformedTlv(_)
             | Self::InvalidGroup
             | Self::TooManyIpGroups
             | Self::InvalidLeaseUtf8 => Some(ErrorCode::INVALID_REQUEST),
             Self::InvalidStatus { .. }
             | Self::NonzeroCodeOnOk { .. }
+            | Self::ZeroCodeOnError
             | Self::DetailTooLong { .. }
             | Self::InvalidDetailUtf8 => Some(ErrorCode::PROTOCOL),
             Self::UdpPayloadTooLarge { .. } => Some(ErrorCode::DATAGRAM_TOO_LARGE),

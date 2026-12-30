@@ -114,7 +114,7 @@ impl RecordSizer {
         let sampled_target = match self.mode {
             PaddingMode::Exact => maximum_record_size,
             PaddingMode::Bounded => {
-                let rounded_up = data_len.div_ceil(quantum).saturating_mul(quantum);
+                let rounded_up = data_len.max(1).div_ceil(quantum).saturating_mul(quantum);
                 if rounded_up <= maximum_record_size {
                     rounded_up
                 } else {

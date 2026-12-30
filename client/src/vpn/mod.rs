@@ -42,6 +42,7 @@ pub struct HostInterface {
     tunnel_routes: Vec<TunnelRoute>,
     resolvers: Vec<IpAddr>,
     groups: Vec<IpAddr>,
+    excluded_domains: Vec<IpAddr>,
 }
 
 struct Desired {
@@ -55,7 +56,9 @@ impl Desired {
         let (mtu, _) = config.flow_parameters()?;
         let mut addresses = Vec::new();
         for entry in config.entries() {
-            if let IpConfigEntry::Address(prefix) = entry? {
+            if let IpConfigEntry::Address(prefix) = entry?
+                && !has_address(&addresses, prefix)
+            {
                 addresses.push(prefix);
             }
         }
@@ -77,7 +80,14 @@ impl HostInterface {
         let mut journal = Journal::new();
         let tun = Tun::open(&mut journal, desired.mtu, &desired.addresses)?;
         let mut routes = Routes::default();
-        let resolvers = match configure(&mut journal, &mut routes, vpn, &desired, relay_addresses) {
+        let resolvers = match configure(
+            &mut journal,
+            &mut routes,
+            vpn,
+            &desired,
+            relay_addresses,
+            &[],
+        ) {
             Ok(resolvers) => resolvers,
             Err(error) => {
                 journal.rollback();
@@ -95,6 +105,7 @@ impl HostInterface {
             tunnel_routes: desired.tunnel_routes,
             resolvers,
             groups: Vec::new(),
+            excluded_domains: Vec::new(),
         })
     }
 
@@ -118,20 +129,20 @@ impl HostInterface {
         for group in orphaned {
             self.unroute_group(group)?;
         }
-        let retained = usable_resolvers(&self.vpn, &desired);
+        let retained = usable_resolvers(&self.vpn, &desired, &self.relay_addresses);
         for resolver in &self.resolvers {
-            if !retained.contains(resolver) {
+            if !retained.contains(resolver) && !self.groups.contains(resolver) {
                 self.routes
                     .unpin(&mut self.journal, *resolver, &desired.tunnel_routes)?;
             }
         }
         for address in &self.addresses {
-            if !desired.addresses.contains(address) {
+            if !has_address(&desired.addresses, *address) {
                 delete_address(*address)?;
             }
         }
         for address in &desired.addresses {
-            if !self.addresses.contains(address) {
+            if !has_address(&self.addresses, *address) {
                 add_address(&mut self.journal, *address)?;
             }
         }
@@ -141,6 +152,7 @@ impl HostInterface {
             &self.vpn,
             &desired,
             &self.relay_addresses,
+            &self.excluded_domains,
         )?;
         if resolvers.is_empty() {
             revert_resolvers(&mut self.journal)?;
@@ -160,6 +172,9 @@ impl HostInterface {
     }
 
     pub fn exclude(&mut self, address: IpAddr) -> Result<(), ClientError> {
+        if !self.excluded_domains.contains(&address) {
+            self.excluded_domains.push(address);
+        }
         self.routes.exclude(&mut self.journal, host_prefix(address))
     }
 
@@ -180,9 +195,18 @@ impl HostInterface {
             return Ok(());
         };
         self.groups.remove(position);
+        if self.resolvers.contains(&group) {
+            return Ok(());
+        }
         self.routes
             .unpin(&mut self.journal, group, &self.tunnel_routes)
     }
+}
+
+fn has_address(addresses: &[IpPrefix], target: IpPrefix) -> bool {
+    addresses
+        .iter()
+        .any(|prefix| prefix.address == target.address && prefix.prefix_len == target.prefix_len)
 }
 
 fn has_family(addresses: &[IpPrefix], address: IpAddr) -> bool {
@@ -203,6 +227,7 @@ fn configure(
     vpn: &VpnConfig,
     desired: &Desired,
     relay_addresses: &[IpAddr],
+    extra_exclusions: &[IpAddr],
 ) -> Result<Vec<IpAddr>, ClientError> {
     routes.install(journal, &desired.tunnel_routes)?;
     for address in relay_addresses {
@@ -211,11 +236,14 @@ fn configure(
     for prefix in &vpn.excluded_prefixes {
         routes.exclude(journal, *prefix)?;
     }
+    for address in extra_exclusions {
+        routes.exclude(journal, host_prefix(*address))?;
+    }
     if desired.tunnel_routes.is_empty() {
         return Ok(Vec::new());
     }
 
-    let resolvers = usable_resolvers(vpn, desired);
+    let resolvers = usable_resolvers(vpn, desired, relay_addresses);
     if resolvers.is_empty() {
         return Err(ClientError::NoUsableResolver);
     }
@@ -226,21 +254,24 @@ fn configure(
     Ok(resolvers)
 }
 
-fn usable_resolvers(vpn: &VpnConfig, desired: &Desired) -> Vec<IpAddr> {
+fn usable_resolvers(vpn: &VpnConfig, desired: &Desired, relay_addresses: &[IpAddr]) -> Vec<IpAddr> {
     if desired.tunnel_routes.is_empty() {
         return Vec::new();
     }
-    vpn.dns_servers
-        .iter()
-        .copied()
-        .filter(|resolver| {
-            has_family(&desired.addresses, *resolver)
-                && !vpn
-                    .excluded_prefixes
-                    .iter()
-                    .any(|prefix| prefix.contains(*resolver))
-        })
-        .collect()
+    let mut resolvers = Vec::new();
+    for &resolver in &vpn.dns_servers {
+        if has_family(&desired.addresses, resolver)
+            && !relay_addresses.contains(&resolver)
+            && !vpn
+                .excluded_prefixes
+                .iter()
+                .any(|prefix| prefix.contains(resolver))
+            && !resolvers.contains(&resolver)
+        {
+            resolvers.push(resolver);
+        }
+    }
+    resolvers
 }
 
 pub async fn run_tunnel(
@@ -269,8 +300,8 @@ pub async fn run_tunnel(
         flow_id,
     } = stream;
 
-    let (lease, delivery, max_datagram_size) = match set_up(session, vpn, relay_addresses, config) {
-        Ok(lease) => lease,
+    let (delivery, max_datagram_size) = match validate_config(session, vpn, &config) {
+        Ok(parameters) => parameters,
         Err(error) => {
             sender.reset(failure_code(&error));
             return Err(error);
@@ -290,6 +321,13 @@ pub async fn run_tunnel(
                     return Err(error);
                 }
             }
+        }
+    };
+    let lease = match apply_lease(vpn, relay_addresses, config) {
+        Ok(lease) => lease,
+        Err(error) => {
+            sender.reset(failure_code(&error));
+            return Err(error);
         }
     };
     let tun = lease.borrow_mut().host_mut().tun();
@@ -335,13 +373,12 @@ fn requested_delivery(
     }
 }
 
-fn set_up(
+fn validate_config(
     session: &SessionHandle,
     vpn: &VpnConfig,
-    relay_addresses: &[IpAddr],
-    config: Vec<u8>,
-) -> Result<(RefCell<Lease>, IpDelivery, Option<u32>), ClientError> {
-    let parsed = IpConfig::parse(&config)?;
+    config: &[u8],
+) -> Result<(IpDelivery, Option<u32>), ClientError> {
+    let parsed = IpConfig::parse(config)?;
     let (_, delivery) = parsed.flow_parameters()?;
     let acceptable = match requested_delivery(session, vpn.delivery)? {
         DeliveryMode::Auto => true,
@@ -357,9 +394,17 @@ fn set_up(
             max_datagram_size = Some(size);
         }
     }
+    Ok((delivery, max_datagram_size))
+}
+
+fn apply_lease(
+    vpn: &VpnConfig,
+    relay_addresses: &[IpAddr],
+    config: Vec<u8>,
+) -> Result<RefCell<Lease>, ClientError> {
+    let parsed = IpConfig::parse(&config)?;
     let host = HostInterface::apply(parsed, vpn, relay_addresses)?;
-    let lease = RefCell::new(Lease::new(host, config)?);
-    Ok((lease, delivery, max_datagram_size))
+    Ok(RefCell::new(Lease::new(host, config)?))
 }
 
 async fn join_groups(
@@ -394,7 +439,8 @@ const fn failure_code(error: &ClientError) -> ErrorCode {
         ClientError::Draining => ErrorCode::SHUTTING_DOWN,
         ClientError::HostCommand { .. }
         | ClientError::Tunnel(_)
-        | ClientError::NoUsableResolver => ErrorCode::INTERNAL,
+        | ClientError::NoUsableResolver
+        | ClientError::DatagramTunnelUnavailable => ErrorCode::INTERNAL,
         _ => ErrorCode::NONE,
     }
 }

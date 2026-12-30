@@ -222,10 +222,16 @@ impl<'a> HandshakeClose<'a> {
         if reason.len() > MAX_REASON {
             return Err(HandshakeError::ReasonTooLarge { size: reason.len() });
         }
+        if core::str::from_utf8(reason).is_err() {
+            return Err(HandshakeError::InvalidReasonUtf8);
+        }
         Ok(Self { code, reason })
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.reason.len() > MAX_REASON || core::str::from_utf8(self.reason).is_err() {
+            return Err(EncodeError::ValueTooLarge);
+        }
         varint::encode_into(self.code.to_wire(), out)?;
         put_bytes(out, self.reason)?;
         Ok(())
@@ -279,6 +285,7 @@ pub enum HandshakeError {
     MessageTooLarge { size: usize },
     ParamsTooLarge { size: usize },
     ReasonTooLarge { size: usize },
+    InvalidReasonUtf8,
     InvalidVersionRange { min: u16, max: u16 },
     UnknownAuthMethod { method: u8 },
     UnexpectedAuthCiphertext,

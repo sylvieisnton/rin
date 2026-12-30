@@ -514,7 +514,7 @@ impl Handshake {
         params: &crate::TransportParams,
         is_server: bool,
     ) -> Result<()> {
-        let mut raw_params = [0; 128];
+        let mut raw_params = [0; 256];
 
         let raw_params = crate::TransportParams::encode(params, is_server, &mut raw_params)?;
 

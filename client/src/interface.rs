@@ -8,6 +8,8 @@ use crate::error::ClientError;
 const IPV4_ROUTES: &str = "/proc/net/route";
 const IPV6_ROUTES: &str = "/proc/net/ipv6_route";
 const LOOPBACK_INTERFACE: &str = "lo";
+const ROUTE_UP: u32 = 0x0001;
+const ROUTE_REJECT: u32 = 0x0200;
 
 struct DefaultRoute<'a> {
     interface: &'a str,
@@ -30,10 +32,16 @@ fn preferred<'a>(routes: impl Iterator<Item = DefaultRoute<'a>>) -> Option<Strin
 
 fn ipv4_default(line: &str) -> Option<DefaultRoute<'_>> {
     let fields: Vec<&str> = line.split_whitespace().collect();
-    let [interface, destination, _, _, _, _, metric, mask, ..] = fields.as_slice() else {
+    let [interface, destination, _, flags, _, _, metric, mask, ..] = fields.as_slice() else {
         return None;
     };
-    if *destination != "00000000" || *mask != "00000000" || *interface == LOOPBACK_INTERFACE {
+    let flags = u32::from_str_radix(flags, 16).ok()?;
+    if *destination != "00000000"
+        || *mask != "00000000"
+        || *interface == LOOPBACK_INTERFACE
+        || flags & ROUTE_UP == 0
+        || flags & ROUTE_REJECT != 0
+    {
         return None;
     }
     Some(DefaultRoute {
@@ -44,12 +52,27 @@ fn ipv4_default(line: &str) -> Option<DefaultRoute<'_>> {
 
 fn ipv6_default(line: &str) -> Option<DefaultRoute<'_>> {
     let fields: Vec<&str> = line.split_whitespace().collect();
-    let [destination, prefix_len, _, _, _, metric, _, _, _, interface] = fields.as_slice() else {
+    let [
+        destination,
+        prefix_len,
+        _,
+        _,
+        _,
+        metric,
+        _,
+        _,
+        flags,
+        interface,
+    ] = fields.as_slice()
+    else {
         return None;
     };
+    let flags = u32::from_str_radix(flags, 16).ok()?;
     if destination.bytes().any(|byte| byte != b'0')
         || *prefix_len != "00"
         || *interface == LOOPBACK_INTERFACE
+        || flags & ROUTE_UP == 0
+        || flags & ROUTE_REJECT != 0
     {
         return None;
     }

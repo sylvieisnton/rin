@@ -268,7 +268,7 @@ impl WebSocketReceiver {
                     return Ok(None);
                 };
                 let length = u64::from_be_bytes(*bytes);
-                if length <= u64::from(u16::MAX) {
+                if length <= u64::from(u16::MAX) || length >> 63 != 0 {
                     return Err(ServerError::WebSocketFrame);
                 }
                 (length, 8)
@@ -278,12 +278,21 @@ impl WebSocketReceiver {
         let is_final = first & FINAL_BIT != 0;
         let opcode = first & OPCODE_BITS;
         let length = usize::try_from(length).unwrap_or(usize::MAX);
-        if matches!(opcode, OPCODE_CLOSE | OPCODE_PING | OPCODE_PONG) {
-            if !is_final || length > MAX_CONTROL_PAYLOAD {
+        match opcode {
+            OPCODE_CLOSE | OPCODE_PING | OPCODE_PONG => {
+                if !is_final || length > MAX_CONTROL_PAYLOAD {
+                    return Err(ServerError::WebSocketFrame);
+                }
+            }
+            OPCODE_BINARY | OPCODE_CONTINUATION => {
+                self.limits.check_message_size(length)?;
+            }
+            OPCODE_TEXT => {
+                verify_message_kind(WebSocketMessageKind::Text)
+                    .map_err(|_| ServerError::WebSocketFrame)?;
                 return Err(ServerError::WebSocketFrame);
             }
-        } else {
-            self.limits.check_message_size(length)?;
+            _ => return Err(ServerError::WebSocketFrame),
         }
         let header = 2 + extended + MASK_SIZE;
         let (Some(mask), Some(payload)) = (

@@ -74,6 +74,24 @@ impl Tunnel {
             return false;
         };
         let link = String::from_utf8_lossy(&link);
+        let up = link
+            .split_ascii_whitespace()
+            .find_map(|word| word.strip_prefix('<')?.strip_suffix('>'))
+            .is_some_and(|flags| {
+                let mut has_up = false;
+                for flag in flags.split(',') {
+                    if flag == "NO-CARRIER" {
+                        return false;
+                    }
+                    if flag == "UP" {
+                        has_up = true;
+                    }
+                }
+                has_up
+            });
+        if !up {
+            return false;
+        }
         let mut words = link.split_ascii_whitespace();
         words
             .find(|&word| word == "mtu")

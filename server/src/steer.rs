@@ -14,6 +14,7 @@ use tokio::time::interval;
 use crate::error::ServerError;
 
 pub(crate) const MAX_ID_LENGTH: usize = 20;
+const MAX_WORKERS: usize = 1024;
 const MAX_ENTRIES: usize = 4096;
 const SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 const PROGRAM: &[u8] = aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/steer.o"));
@@ -36,6 +37,9 @@ pub(crate) struct Steering {
 
 impl Steering {
     pub(crate) fn attach(sockets: &[UdpSocket]) -> Result<Arc<Self>, ServerError> {
+        if sockets.is_empty() || sockets.len() > MAX_WORKERS {
+            return Err(ServerError::SteeringWorkers);
+        }
         let workers = u32::try_from(sockets.len()).map_err(|_| ServerError::SteeringWorkers)?;
         let mut program = EbpfLoader::new()
             .override_global("workers", &workers, true)

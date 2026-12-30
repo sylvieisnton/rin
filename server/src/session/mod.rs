@@ -13,8 +13,8 @@ use btls::rand::rand_bytes;
 use rin_core::crypto::ed25519_public;
 use rin_core::params::{DEFAULT_IDLE_TIMEOUT_MS, DEFAULT_MAX_RECORD_SIZE, Param, SessionParams};
 use rin_core::{
-    AuthMethod, AuthMethodParam, ErrorCode, MuxLimits, ProfileId, ProfilePolicy, RecordLimits,
-    RetrySettings, ServerConfig, Session, SessionEvent,
+    AuthMethod, AuthMethodParam, CarrierError, ErrorCode, MuxLimits, ProfileId, ProfilePolicy,
+    RecordLimits, RetrySettings, ServerConfig, Session, SessionEvent,
 };
 use tokio::sync::watch;
 use tokio::time::timeout;
@@ -116,6 +116,7 @@ impl Acceptor {
             Err(error) => {
                 let framing_error = match error {
                     ServerError::Carrier(framing_error) => Some(framing_error),
+                    ServerError::WebSocketFrame => Some(CarrierError::Failed),
                     _ => None,
                 };
                 let _ = sender.close(framing_error).await;

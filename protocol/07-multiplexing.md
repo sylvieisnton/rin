@@ -138,7 +138,7 @@ Errors have two scopes:
 | 0x02 | PROTOCOL_ERROR | connection | Invalid state or unknown critical frame |
 | 0x03 | FRAME_ENCODING_ERROR | connection | Malformed known frame |
 | 0x04 | FRAME_SIZE_ERROR | connection | Declared size exceeds limits |
-| 0x05 | FLOW_CONTROL_ERROR | connection | Credit exceeded or limit decreased |
+| 0x05 | FLOW_CONTROL_ERROR | connection | Credit exceeded or limit overflow |
 | 0x06 | STREAM_LIMIT_ERROR | connection | Too many concurrent streams |
 | 0x07 | STREAM_STATE_ERROR | connection | Frame for an invalid stream state |
 | 0x08 | FINAL_SIZE_ERROR | connection | Final size inconsistent with bytes sent |
@@ -147,7 +147,7 @@ Errors have two scopes:
 | 0x0b | IDLE_TIMEOUT | connection | No traffic within the idle timeout |
 | 0x0c | SHUTTING_DOWN | connection | Graceful drain |
 | 0x0d | RESOURCE_LIMIT | both | Admission or memory limit |
-| 0x0e | UNSUPPORTED | stream | Service, version, or mode not available |
+| 0x0e | UNSUPPORTED | both | Service, version, profile, or mode not available |
 | 0x0f | INVALID_REQUEST | stream | Malformed or semantically invalid request |
 | 0x10 | POLICY_BLOCKED | stream | Destination blocked by policy |
 | 0x11 | AUTHENTICATION_FAILED | both | Token, signature, or handshake auth failed |

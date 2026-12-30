@@ -13,8 +13,10 @@ use rin_client::{
     ClientError, Config, Destination, Requirements, SessionHandle, TcpAdapter, TlsClient,
     UdpAdapter, connect, default_interface, load_credentials, resolve_trust, run_tunnel,
 };
-use rin_core::params::{FEATURE_IP, FEATURE_IP_MULTICAST};
-use rin_core::service::ServiceId;
+use rin_core::params::{
+    FEATURE_IP, FEATURE_IP_DATAGRAM, FEATURE_IP_MULTICAST, FEATURE_UDP_DELIVERY_MODES,
+};
+use rin_core::service::{DeliveryMode, ServiceId};
 use tokio::net::lookup_host;
 use tokio::runtime::Builder;
 use tokio::signal::unix::{SignalKind, signal};
@@ -123,6 +125,9 @@ fn tunnel(path: &Path) -> Result<(), ClientError> {
         features: FEATURE_IP,
         services: vec![ServiceId::IP],
     };
+    if vpn.delivery == DeliveryMode::DatagramOnly {
+        requirements.features |= FEATURE_IP_DATAGRAM;
+    }
     if !vpn.groups.is_empty() {
         requirements.features |= FEATURE_IP_MULTICAST;
     }
@@ -183,8 +188,12 @@ fn passthrough(
         ServiceId::UDP
     };
     let requirements = Requirements {
+        features: if service == ServiceId::UDP {
+            FEATURE_UDP_DELIVERY_MODES
+        } else {
+            0
+        },
         services: vec![service],
-        ..Requirements::default()
     };
     let runtime = Builder::new_multi_thread()
         .enable_all()

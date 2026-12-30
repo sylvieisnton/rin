@@ -15,6 +15,8 @@ use tokio::sync::mpsc;
 
 use super::{Context, DatagramSender, Destination, FlowKind, Inbound, Input, Outbound, response};
 
+const MAX_IPV4_UDP_PAYLOAD_SIZE: usize = 65_507;
+
 pub(super) async fn serve(
     context: &Context,
     destination: &Destination,
@@ -23,8 +25,8 @@ pub(super) async fn serve(
     inbound: &mut Inbound,
     outbound: &mut Outbound,
 ) {
-    let socket = match open(context, destination).await {
-        Ok(socket) => socket,
+    let (socket, max_payload) = match open(context, destination).await {
+        Ok(opened) => opened,
         Err(code) => return outbound.reject(code),
     };
     let flow = if context.datagrams && delivery != DeliveryMode::Reliable {
@@ -44,8 +46,8 @@ pub(super) async fn serve(
     outbound.send(opened).await;
 
     let ended = tokio::select! {
-        uploaded = upload(inbound, &socket, delivery) => uploaded,
-        never = forward_datagrams(incoming, &socket) => match never {},
+        uploaded = upload(inbound, &socket, delivery, max_payload) => uploaded,
+        never = forward_datagrams(incoming, &socket, max_payload) => match never {},
         code = download(outbound, &socket, delivery, datagrams) => Err(code),
     };
     match ended {
@@ -54,16 +56,19 @@ pub(super) async fn serve(
     }
 }
 
-async fn open(context: &Context, destination: &Destination) -> Result<UdpSocket, ErrorCode> {
+async fn open(
+    context: &Context,
+    destination: &Destination,
+) -> Result<(UdpSocket, usize), ErrorCode> {
     let address = context.resolve(Protocol::Udp, destination).await?;
-    let local: SocketAddr = match address {
-        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
-        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+    let (local, max_payload): (SocketAddr, usize) = match address {
+        SocketAddr::V4(_) => ((Ipv4Addr::UNSPECIFIED, 0).into(), MAX_IPV4_UDP_PAYLOAD_SIZE),
+        SocketAddr::V6(_) => ((Ipv6Addr::UNSPECIFIED, 0).into(), MAX_UDP_PAYLOAD_SIZE),
     };
     let unreachable = |_| ErrorCode::DESTINATION_UNREACHABLE;
     let socket = UdpSocket::bind(local).await.map_err(unreachable)?;
     socket.connect(address).await.map_err(unreachable)?;
-    Ok(socket)
+    Ok((socket, max_payload))
 }
 
 fn opened_response(flow_id: u64) -> Result<Vec<u8>, ErrorCode> {
@@ -78,10 +83,13 @@ fn opened_response(flow_id: u64) -> Result<Vec<u8>, ErrorCode> {
 async fn forward_datagrams(
     incoming: Option<mpsc::Receiver<Vec<u8>>>,
     socket: &UdpSocket,
+    max_payload: usize,
 ) -> Infallible {
     if let Some(mut incoming) = incoming {
         while let Some(payload) = incoming.recv().await {
-            let _ = socket.send(&payload).await;
+            if payload.len() <= max_payload {
+                let _ = socket.send(&payload).await;
+            }
         }
     }
     future::pending().await
@@ -91,6 +99,7 @@ async fn upload(
     inbound: &mut Inbound,
     socket: &UdpSocket,
     delivery: DeliveryMode,
+    max_payload: usize,
 ) -> Result<(), ErrorCode> {
     let mut capsules = UdpCapsuleReader::new();
     while let Some(input) = inbound.receive().await {
@@ -104,6 +113,9 @@ async fn upload(
                     .next_payload(&mut rest)
                     .map_err(|error| error.code().unwrap_or(ErrorCode::INVALID_REQUEST))?
                 {
+                    if payload.len() > max_payload {
+                        return Err(ErrorCode::DATAGRAM_TOO_LARGE);
+                    }
                     let _ = socket.send(payload).await;
                 }
                 inbound.consumed(data.len());

@@ -1,24 +1,24 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::ClientAuth;
 use crate::auth::{RetryPolicy, ServerAuthConfig};
 use crate::camouflage::{ProfileId, ProfilePolicy, ShapingError, select_profile};
 use crate::crypto::retry::issue_retry_cookie;
 use crate::crypto::{
-    auth_key, derive_traffic_secrets, ed25519_public, ed25519_sign, ed25519_verify,
-    encrypt_client_auth, retry_signed_data, server_hello_signed_data, sha256,
+    CryptoError, auth_key, constant_time_eq, derive_traffic_secrets, ed25519_public, ed25519_sign,
+    ed25519_verify, encrypt_client_auth, retry_signed_data, server_hello_signed_data, sha256,
     token_auth_signed_data, transcript_hash, verify_data, x25519_public, x25519_shared,
 };
 use crate::error::ErrorCode;
-use crate::frame::frames;
+use crate::frame::{Frame, frames};
 use crate::handshake::{AuthMethod, ClientHello, Retry, ServerHello};
-use crate::mux::{Mux, MuxLimits, Role};
-use crate::params::{Profile, SessionParams, TYPE_PROFILE_SELECTED};
+use crate::mux::{Mux, MuxError, MuxLimits, Role};
+use crate::params::{FEATURE_STREAM_PRIORITY, Profile, SessionParams, TYPE_PROFILE_SELECTED};
 use crate::record::{Record, RecordType};
 use crate::secure::{OpenedRecord, RecordCipher};
 use crate::varint;
 
-use super::{Session, SessionError, SessionEvent, SessionState, constant_time_eq, peer_mux_limits};
+use super::{Session, SessionError, SessionEvent, SessionState, peer_mux_limits};
 
 impl Session {
     pub(super) fn check_profile(
@@ -43,10 +43,16 @@ impl Session {
             return Err(SessionError::NoRetryPending);
         }
         let client = self.client.as_mut().ok_or(SessionError::WrongRole)?;
+        if fresh_nonce == client.client_nonce || fresh_eph_private == client.client_eph_private {
+            return Err(CryptoError::InvalidKey.into());
+        }
         client.client_nonce = fresh_nonce;
         client.client_eph_private = fresh_eph_private;
         self.outbound.clear();
-        self.queue_client_hello()
+        self.queue_client_hello()?;
+        self.retry_nonce = [0; 32];
+        self.retry_cookie.clear();
+        Ok(())
     }
 
     pub fn send_retry(&mut self, retry_nonce: [u8; 32]) -> Result<(), SessionError> {
@@ -99,7 +105,7 @@ impl Session {
             .profile_policy
             .as_ref()
             .map_or(ProfileId::NONE, ProfilePolicy::profile);
-        if local.profiles().is_some() {
+        if local.wrong_direction_server().is_some() {
             return Err(ShapingError::ProfileDirection.into());
         }
         if local.get(TYPE_PROFILE_SELECTED).is_some() && local.profile_selected() != profile.get() {
@@ -125,6 +131,10 @@ impl Session {
 
         self.mux = Some(Mux::new(Role::Server, mux_limits, peer_mux_limits(&peer)));
         self.send_max_record_size = peer.max_record_size() as usize;
+        self.negotiated_features = local.feature_bits() & peer.feature_bits();
+        self.idle_timeout = self
+            .idle_timeout
+            .min(Duration::from_millis(u64::from(local.idle_timeout_ms())));
         self.transcript = transcript;
         self.traffic = Some(traffic);
         self.sh_body = sh_body;
@@ -136,6 +146,7 @@ impl Session {
         }
         let own_finished = verify_data(&traffic.s2c, &transcript)?;
         self.queue_protected(RecordType::FINISHED, own_finished.to_vec())?;
+        self.clear_server_secrets();
         self.state = SessionState::WaitFinished;
         Ok(())
     }
@@ -148,6 +159,7 @@ impl Session {
             return Err(SessionError::InvalidRejectCode);
         }
         self.queue_server_hello(code, [0; 32], &[])?;
+        self.clear_server_secrets();
         self.state = SessionState::Closing;
         Ok(())
     }
@@ -181,7 +193,7 @@ impl Session {
         }
         let close = crate::handshake::HandshakeClose::parse(record.body())?;
         events.push(SessionEvent::HandshakeFailed { code: close.code });
-        self.state = SessionState::Closed;
+        self.fail_closed();
         Ok(())
     }
 
@@ -193,7 +205,7 @@ impl Session {
         if record.ty() == RecordType::HANDSHAKE_CLOSE {
             let close = crate::handshake::HandshakeClose::parse(record.body())?;
             events.push(SessionEvent::HandshakeFailed { code: close.code });
-            self.state = SessionState::Closed;
+            self.fail_closed();
             return Ok(());
         }
         if record.ty() != RecordType::CLIENT_HELLO {
@@ -212,6 +224,7 @@ impl Session {
 
         if hello.version_min > server.version || hello.version_max < server.version {
             self.queue_server_hello(ErrorCode::VERSION_NEGOTIATION_FAILED, [0; 32], &[])?;
+            self.clear_server_secrets();
             self.state = SessionState::Closing;
             events.push(SessionEvent::HandshakeFailed {
                 code: ErrorCode::VERSION_NEGOTIATION_FAILED,
@@ -220,6 +233,7 @@ impl Session {
         }
         if hello.cipher_suite != server.cipher_suite {
             self.queue_server_hello(ErrorCode::UNSUPPORTED, [0; 32], &[])?;
+            self.clear_server_secrets();
             self.state = SessionState::Closing;
             events.push(SessionEvent::HandshakeFailed {
                 code: ErrorCode::UNSUPPORTED,
@@ -249,6 +263,7 @@ impl Session {
             Err(error) => {
                 let code = error.code();
                 self.queue_server_hello(code, [0; 32], &[])?;
+                self.clear_server_secrets();
                 self.state = SessionState::Closing;
                 events.push(SessionEvent::HandshakeFailed { code });
                 return Ok(());
@@ -259,15 +274,27 @@ impl Session {
             .profile_policy
             .as_ref()
             .map_or(ProfileId::NONE, ProfilePolicy::profile);
-        if peer.get(TYPE_PROFILE_SELECTED).is_some()
-            || Self::check_profile(
-                self.profile_policy.as_ref(),
-                peer.profiles().unwrap_or_default(),
-                profile.get(),
-            )
-            .is_err()
+        if let Some(ty) = peer.wrong_direction_client() {
+            let code = if ty == TYPE_PROFILE_SELECTED {
+                ErrorCode::UNSUPPORTED
+            } else {
+                ErrorCode::PROTOCOL
+            };
+            self.queue_server_hello(code, [0; 32], &[])?;
+            self.clear_server_secrets();
+            self.state = SessionState::Closing;
+            events.push(SessionEvent::HandshakeFailed { code });
+            return Ok(());
+        }
+        if Self::check_profile(
+            self.profile_policy.as_ref(),
+            peer.profiles().unwrap_or_default(),
+            profile.get(),
+        )
+        .is_err()
         {
             self.queue_server_hello(ErrorCode::UNSUPPORTED, [0; 32], &[])?;
+            self.clear_server_secrets();
             self.state = SessionState::Closing;
             events.push(SessionEvent::HandshakeFailed {
                 code: ErrorCode::UNSUPPORTED,
@@ -289,12 +316,16 @@ impl Session {
             RecordType::RETRY => {
                 let retry = Retry::parse(record.body())?;
                 let client = self.client.as_ref().ok_or(SessionError::WrongRole)?;
-                ed25519_verify(
+                if ed25519_verify(
                     &client.server_identity,
                     &retry_signed_data(&retry.retry_nonce, retry.cookie),
                     &retry.server_sig,
                 )
-                .map_err(|_| SessionError::ServerSignature)?;
+                .is_err()
+                {
+                    self.fail_closed();
+                    return Err(SessionError::ServerSignature);
+                }
                 self.retry_nonce = retry.retry_nonce;
                 self.retry_cookie = retry.cookie.to_vec();
                 events.push(SessionEvent::Retry {
@@ -307,26 +338,32 @@ impl Session {
                 let hello = ServerHello::parse(record.body())?;
                 let client = self.client.clone().ok_or(SessionError::WrongRole)?;
                 let sh_prefix = hello.prefix()?;
-                ed25519_verify(
+                if ed25519_verify(
                     &client.server_identity,
                     &server_hello_signed_data(&self.ch_body, &sh_prefix),
                     &hello.server_sig,
                 )
-                .map_err(|_| SessionError::ServerSignature)?;
+                .is_err()
+                {
+                    self.fail_closed();
+                    return Err(SessionError::ServerSignature);
+                }
                 if hello.status != ErrorCode::NONE {
                     events.push(SessionEvent::HandshakeFailed { code: hello.status });
-                    self.state = SessionState::Closed;
+                    self.fail_closed();
                     return Ok(());
                 }
                 if hello.version < client.version_min || hello.version > client.version_max {
+                    self.fail_closed();
                     return Err(SessionError::VersionMismatch);
                 }
                 if hello.cipher_suite != client.cipher_suite {
+                    self.fail_closed();
                     return Err(SessionError::CipherSuiteMismatch);
                 }
                 let peer = SessionParams::parse(hello.params)?;
                 let local = SessionParams::parse(&client.params)?;
-                self.reject_profile = peer.profiles().is_some()
+                self.reject_profile = peer.wrong_direction_server().is_some()
                     || Self::check_profile(
                         self.profile_policy.as_ref(),
                         local.profiles().unwrap_or_default(),
@@ -334,16 +371,24 @@ impl Session {
                     )
                     .is_err();
                 if peer.feature_bits() & !local.feature_bits() != 0 {
+                    self.fail_closed();
                     return Err(SessionError::UnofferedFeatures);
                 }
                 let peer_limits = peer_mux_limits(&peer);
                 let peer_max_record_size = peer.max_record_size() as usize;
-                let shared = x25519_shared(&client.client_eph_private, &hello.server_eph)?;
+                let shared = match x25519_shared(&client.client_eph_private, &hello.server_eph) {
+                    Ok(shared) => shared,
+                    Err(error) => {
+                        self.fail_closed();
+                        return Err(error.into());
+                    }
+                };
                 let transcript = transcript_hash(&self.ch_body, record.body());
                 let traffic = derive_traffic_secrets(&transcript, &shared)?;
 
                 self.mux = Some(Mux::new(Role::Client, client.mux_limits, peer_limits));
                 self.send_max_record_size = peer_max_record_size;
+                self.negotiated_features = local.feature_bits() & peer.feature_bits();
                 self.transcript = transcript;
                 self.traffic = Some(traffic);
                 self.sh_body = record.body().to_vec();
@@ -356,13 +401,14 @@ impl Session {
                 {
                     self.install_shaping(policy.shaping().clone(), policy.seed())?;
                 }
+                self.clear_client_secrets();
                 self.state = SessionState::WaitFinished;
                 Ok(())
             }
             RecordType::HANDSHAKE_CLOSE => {
                 let close = crate::handshake::HandshakeClose::parse(record.body())?;
                 events.push(SessionEvent::HandshakeFailed { code: close.code });
-                self.state = SessionState::Closed;
+                self.fail_closed();
                 Ok(())
             }
             ty => Err(SessionError::UnexpectedRecordType(ty.to_u8())),
@@ -377,11 +423,18 @@ impl Session {
         let traffic = self
             .traffic
             .ok_or(SessionError::WrongState { state: self.state })?;
-        let opened = self
+        let opened = match self
             .recv_cipher
             .as_mut()
             .ok_or(SessionError::WrongState { state: self.state })?
-            .open(record)?;
+            .open(record)
+        {
+            Ok(opened) => opened,
+            Err(error) => {
+                self.fail_closed();
+                return Err(error.into());
+            }
+        };
         match opened {
             OpenedRecord::Payload { ty, plaintext } if ty == RecordType::FINISHED => {
                 let peer_secret = match self.role {
@@ -390,6 +443,7 @@ impl Session {
                 };
                 let expected = verify_data(peer_secret, &self.transcript)?;
                 if !constant_time_eq(&expected, &plaintext) {
+                    self.fail_closed();
                     return Err(SessionError::InvalidFinished);
                 }
                 if self.role == Role::Client {
@@ -397,11 +451,10 @@ impl Session {
                     self.queue_protected(RecordType::FINISHED, own_finished.to_vec())?;
                 }
                 let peer = SessionParams::parse(&self.peer_params)?;
-                self.idle_timeout =
-                    self.idle_timeout
-                        .min(std::time::Duration::from_millis(u64::from(
-                            peer.idle_timeout_ms(),
-                        )));
+                self.idle_timeout = self
+                    .idle_timeout
+                    .min(Duration::from_millis(u64::from(peer.idle_timeout_ms())));
+                self.clear_traffic_secrets();
                 self.state = SessionState::Established;
                 self.note_receive();
                 if self.reject_profile {
@@ -414,10 +467,16 @@ impl Session {
                 events.push(SessionEvent::HandshakeComplete);
                 Ok(())
             }
-            OpenedRecord::Payload { ty, .. } => Err(SessionError::UnexpectedRecordType(ty.to_u8())),
-            OpenedRecord::KeyUpdate { .. } => Err(SessionError::UnexpectedRecordType(
-                RecordType::KEY_UPDATE.to_u8(),
-            )),
+            OpenedRecord::Payload { ty, .. } => {
+                self.fail_closed();
+                Err(SessionError::UnexpectedRecordType(ty.to_u8()))
+            }
+            OpenedRecord::KeyUpdate { .. } => {
+                self.fail_closed();
+                Err(SessionError::UnexpectedRecordType(
+                    RecordType::KEY_UPDATE.to_u8(),
+                ))
+            }
         }
     }
 
@@ -426,11 +485,18 @@ impl Session {
         record: Record<'_>,
         events: &mut Vec<SessionEvent>,
     ) -> Result<(), SessionError> {
-        let opened = self
+        let opened = match self
             .recv_cipher
             .as_mut()
             .ok_or(SessionError::WrongState { state: self.state })?
-            .open(record)?;
+            .open(record)
+        {
+            Ok(opened) => opened,
+            Err(error) => {
+                self.fail_closed();
+                return Err(error.into());
+            }
+        };
         match opened {
             OpenedRecord::Payload { ty, plaintext } => {
                 self.receive_application(ty, &plaintext, events)
@@ -450,6 +516,11 @@ impl Session {
         }
         for frame in frames(plaintext) {
             let frame = frame?;
+            if matches!(frame, Frame::StreamPriority { .. })
+                && self.negotiated_features & FEATURE_STREAM_PRIORITY == 0
+            {
+                return Err(SessionError::Mux(MuxError::Protocol));
+            }
             let event = self
                 .mux
                 .as_mut()
@@ -458,8 +529,7 @@ impl Session {
                 .map(SessionEvent::from_mux)?;
             match &event {
                 SessionEvent::ConnectionClose { .. } => {
-                    self.datagrams = None;
-                    self.state = SessionState::Closed;
+                    self.fail_closed();
                 }
                 SessionEvent::StreamReset { stream_id, .. } => {
                     self.retire_datagram_stream(*stream_id);

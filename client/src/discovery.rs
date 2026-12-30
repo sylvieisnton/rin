@@ -284,7 +284,8 @@ async fn read_body(body: Body) -> Result<Vec<u8>, ClientError> {
 }
 
 fn decode_body(encoding: &str, body: &[u8]) -> Result<Vec<u8>, ClientError> {
-    let decoder: Box<dyn Read + '_> = match encoding {
+    let encoding = encoding.trim().to_ascii_lowercase();
+    let decoder: Box<dyn Read + '_> = match encoding.as_str() {
         "identity" => Box::new(body),
         "gzip" => Box::new(GzDecoder::new(body)),
         "deflate" => Box::new(ZlibDecoder::new(body)),

@@ -280,7 +280,7 @@ A datagram `flow_id` MUST NOT be reused within a session, even after the flow cl
 
 ## 6.8 FINISHED, retry, and failure handling
 
-Right after a successful `SERVER_HELLO`, the server sends a `FINISHED` record (type 0x03, sequence 0) whose plaintext is its 32-byte `verify_data`. The client verifies it and sends its own `FINISHED`. Neither side MAY process `APPLICATION` records from the peer before verifying the peer's `FINISHED`, though either side MAY send `APPLICATION` records right after its own `FINISHED`.
+Right after a successful `SERVER_HELLO`, the server sends a `FINISHED` record (type 0x03, sequence 0) whose plaintext is its 32-byte `verify_data`. The client verifies it and sends its own `FINISHED`. An endpoint MUST NOT process `APPLICATION` records from the peer before verifying the peer's `FINISHED`, though either side MAY send `APPLICATION` records right after its own `FINISHED`.
 
 If a client receives a `SERVER_HELLO` with a nonzero status, it closes the carrier. If the server cannot parse a `CLIENT_HELLO`, it MAY send a plaintext `HANDSHAKE_CLOSE` record:
 

@@ -92,7 +92,8 @@ pub(super) async fn dial(endpoint: &Endpoint, tls: &TlsClient) -> Result<Dialed,
         reliable,
         datagram,
         message_size,
-        open_channels: 0,
+        reliable_open: false,
+        datagram_open: false,
         opened: Some(opened),
         outbound,
         incoming: incoming.clone(),
@@ -138,15 +139,28 @@ async fn local_socket(endpoint: &Endpoint, tls: &TlsClient) -> Result<UdpSocket,
         host: endpoint.host().to_owned(),
         error,
     };
-    let remote = lookup_host((endpoint.host(), endpoint.port()))
+    let mut addresses: Vec<SocketAddr> = lookup_host((endpoint.host(), endpoint.port()))
         .await
         .map_err(connect_error)?
-        .min_by_key(SocketAddr::is_ipv6)
-        .ok_or(ClientError::CarrierClosed)?;
-    let probe = bind_udp(remote, None, tls.interface()).map_err(ClientError::Transport)?;
-    probe.connect(remote).await.map_err(connect_error)?;
-    let address = probe.local_addr().map_err(ClientError::Transport)?.ip();
-    bind_udp(remote, Some(address), tls.interface()).map_err(ClientError::Transport)
+        .collect();
+    addresses.sort_by_key(SocketAddr::is_ipv6);
+    let mut failure = ClientError::CarrierClosed;
+    for remote in addresses {
+        let probe = match bind_udp(remote, None, tls.interface()) {
+            Ok(probe) => probe,
+            Err(error) => {
+                failure = ClientError::Transport(error);
+                continue;
+            }
+        };
+        if let Err(error) = probe.connect(remote).await {
+            failure = connect_error(error);
+            continue;
+        }
+        let address = probe.local_addr().map_err(ClientError::Transport)?.ip();
+        return bind_udp(remote, Some(address), tls.interface()).map_err(ClientError::Transport);
+    }
+    Err(failure)
 }
 
 fn create_offer(
@@ -287,7 +301,8 @@ struct Pump {
     reliable: ChannelId,
     datagram: ChannelId,
     message_size: usize,
-    open_channels: u8,
+    reliable_open: bool,
+    datagram_open: bool,
     opened: Option<oneshot::Sender<()>>,
     outbound: mpsc::Receiver<Outbound>,
     incoming: mpsc::Sender<Inbound>,
@@ -408,9 +423,14 @@ impl Pump {
                         .send_to(&transmit.contents, transmit.destination)
                         .await;
                 }
-                Output::Event(Event::ChannelOpen(..)) => {
-                    self.open_channels += 1;
-                    if self.open_channels == 2
+                Output::Event(Event::ChannelOpen(id, _)) => {
+                    if id == self.reliable {
+                        self.reliable_open = true;
+                    } else if id == self.datagram {
+                        self.datagram_open = true;
+                    }
+                    if self.reliable_open
+                        && self.datagram_open
                         && let Some(opened) = self.opened.take()
                     {
                         let _ = opened.send(());

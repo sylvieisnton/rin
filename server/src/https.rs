@@ -172,7 +172,7 @@ async fn serve_http2(
                 continue;
             }
             if let Some(tunnel) = answer(shared, server_name, request, respond) {
-                return Ok(Some((connection, tunnel)));
+                return Ok(Some((connection, tunnel, signaling)));
             }
         }
     };
@@ -182,7 +182,7 @@ async fn serve_http2(
         }
         _ = stopping.changed() => return Ok(()),
     };
-    let Some((mut connection, tunnel)) = established else {
+    let Some((mut connection, tunnel, mut signaling)) = established else {
         return Ok(());
     };
 
@@ -199,6 +199,7 @@ async fn serve_http2(
     loop {
         tokio::select! {
             () = &mut session => break,
+            Some(_) = signaling.join_next() => {}
             next = connection.accept() => match next {
                 Some(Ok((request, respond))) => publish(shared, &request, respond),
                 _ => {

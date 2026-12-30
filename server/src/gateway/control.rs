@@ -39,20 +39,34 @@ pub(super) fn join(
     memberships: &Mutex<GroupMemberships>,
     multicast: bool,
 ) -> Option<Vec<u8>> {
+    join_with_address(requested, lease, memberships, multicast).1
+}
+
+pub(super) fn join_with_address(
+    requested: &IpGroup<'_>,
+    lease: &Lease,
+    memberships: &Mutex<GroupMemberships>,
+    multicast: bool,
+) -> (Option<IpAddr>, Option<Vec<u8>>) {
     let joined = if multicast {
         group::join(&mut lock(memberships), lease, requested)
     } else {
         Err(ErrorCode::IP_GROUP_NOT_ALLOWED)
     };
     match joined {
-        Ok(address) => status(address, GroupStatus::Joined, ErrorCode::NONE, lease.mtu),
+        Ok(address) => (
+            Some(address),
+            status(address, GroupStatus::Joined, ErrorCode::NONE, lease.mtu),
+        ),
         Err(code) => {
             let outcome = if code == ErrorCode::IP_GROUP_NOT_ALLOWED {
                 GroupStatus::Denied
             } else {
                 GroupStatus::Error
             };
-            status(group::address(requested.group)?, outcome, code, lease.mtu)
+            let reply = group::address(requested.group)
+                .and_then(|address| status(address, outcome, code, lease.mtu));
+            (None, reply)
         }
     }
 }

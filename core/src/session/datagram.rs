@@ -481,10 +481,7 @@ impl Session {
             }
             Err(SecureError::Replay | SecureError::Crypto(CryptoError::Aead)) => Ok(None),
             Err(error) => {
-                self.state = SessionState::Closed;
-                self.datagrams = None;
-                self.outbound.clear();
-                self.pending_frames.clear();
+                self.fail_closed();
                 Err(error.into())
             }
         }

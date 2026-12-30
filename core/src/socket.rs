@@ -40,6 +40,13 @@ impl PortRange {
             Some((start, end)) => (start, end),
             None => (input, input),
         };
+        if start.is_empty()
+            || end.is_empty()
+            || !start.bytes().all(|byte| byte.is_ascii_digit())
+            || !end.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return Err(SocketRuleError::InvalidPort);
+        }
         let start = start
             .parse::<u16>()
             .map_err(|_| SocketRuleError::InvalidPort)?;
@@ -89,6 +96,9 @@ impl Target {
     }
 
     fn cidr(base: IpAddr, prefix: &str) -> Result<Self, SocketRuleError> {
+        if prefix.is_empty() || !prefix.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(SocketRuleError::InvalidPrefix);
+        }
         let prefix = prefix
             .parse::<u8>()
             .map_err(|_| SocketRuleError::InvalidPrefix)?;

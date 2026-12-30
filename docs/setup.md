@@ -1,6 +1,8 @@
 # Setup and usage
 
-Currently, rin's relay server exclusively runs on linux. This likely will not change unless there is extreme demand.
+Both the client and the relay are Linux-only. The first example runs on
+loopback; the IP tunnel example requires separate hosts or isolated network
+namespaces.
 
 ## Build
 
@@ -20,9 +22,8 @@ The examples below assume they are available on PATH, together with OpenSSL.
 Create a private directory and restrict all generated secrets:
 
 ```sh
-mkdir rin-local
-cd rin-local
 umask 077
+mkdir rin-local && cd rin-local || exit 1
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 for key in identity token-signing token; do
     openssl rand 32 | b64url > "$key.key"
@@ -145,9 +146,11 @@ to the preceding setup. For example, add the following `gateway` object to
 }
 ```
 
-Add `"ip":["client1"]` to `grant.json` and issue a new token. Add this object
-to `client.json`, replacing the example DNS server with one reachable through
-your gateway:
+Replace the loopback addresses, `localhost` certificate and client `lo`
+interface with values for the deployment as described above. Add
+`"ip":["client1"]` to `grant.json` and issue a new token. Restart the relay
+with the updated configuration. Add this object to `client.json`, replacing
+the example DNS server with one reachable through your gateway:
 
 ```json
 "vpn": {
@@ -158,7 +161,8 @@ your gateway:
 }
 ```
 
-Run `rin vpn client.json` on the client. Both hosts need `/dev/net/tun`,
+Run `rin vpn client.json` on the client. This example routes IPv4 only;
+IPv6 traffic can still use the client's existing network. Both hosts need `/dev/net/tun`,
 `iproute2`, and sufficient network administration privileges; the relay needs
 IPv4 forwarding enabled and `nft` for this NAT example. The client uses
 `resolvectl` for DNS. These operations change host networking and firewall

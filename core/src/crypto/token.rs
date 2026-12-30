@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::json::{JsonError, parse_no_duplicates};
-use super::{CryptoError, ed25519_sign, ed25519_verify, sha256};
+use super::{CryptoError, constant_time_eq, ed25519_sign, ed25519_verify, sha256};
 
 pub const MAX_TOKEN_SIZE: usize = 4096;
 pub const MAX_TOKEN_PAYLOAD_SIZE: usize = 4096;
@@ -98,7 +98,8 @@ impl TokenClaims {
             .as_deref()
             .ok_or(TokenError::MissingConfirmation)?;
         let decoded = decode_base64url(confirmation).ok_or(TokenError::InvalidConfirmation)?;
-        if decoded == sha256(client_public) {
+        let expected = sha256(client_public);
+        if constant_time_eq(&decoded, &expected) {
             Ok(())
         } else {
             Err(TokenError::InvalidConfirmation)
@@ -169,8 +170,20 @@ impl<'a> Token<'a> {
         }
 
         let payload_value = parse_json(&payload_bytes)?;
-        if !payload_value.is_object() {
+        let Some(payload_object) = payload_value.as_object() else {
             return Err(TokenError::InvalidPayload);
+        };
+        if payload_object
+            .get("ext")
+            .is_some_and(|value| !value.is_object())
+        {
+            return Err(TokenError::InvalidClaim { claim: "ext" });
+        }
+        if payload_object
+            .get("limits")
+            .is_some_and(|value| !value.is_object())
+        {
+            return Err(TokenError::InvalidClaim { claim: "limits" });
         }
         let claims: TokenClaims =
             serde_json::from_value(payload_value).map_err(|_| TokenError::InvalidPayload)?;
@@ -178,20 +191,6 @@ impl<'a> Token<'a> {
             return Err(TokenError::UnsupportedVersion {
                 version: claims.ver,
             });
-        }
-        if claims
-            .extensions
-            .as_ref()
-            .is_some_and(|value| !value.is_object())
-        {
-            return Err(TokenError::InvalidClaim { claim: "ext" });
-        }
-        if claims
-            .limits
-            .as_ref()
-            .is_some_and(|value| !value.is_object())
-        {
-            return Err(TokenError::InvalidClaim { claim: "limits" });
         }
 
         let signature: [u8; 64] = signature_bytes.as_slice().try_into().map_err(|_| {

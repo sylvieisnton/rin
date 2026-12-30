@@ -5,6 +5,7 @@ use crate::varint::{self, EncodeError};
 pub const FLAG_FINISHED: u8 = 0x01;
 pub const FLAG_ACKNOWLEDGED: u8 = 0x02;
 pub const FLAG_OPTIONAL: u8 = 0x80;
+pub const MAX_REASON: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -219,7 +220,12 @@ impl<'a> Iterator for FrameIter<'a> {
 impl<'a> Frame<'a> {
     fn parse(ty: u64, flags: u8, stream_id: u64, body: &'a [u8]) -> Result<Self, FrameError> {
         match ty {
-            0x00 => Ok(Self::Padding { len: body.len() }),
+            0x00 => {
+                if body.iter().any(|&byte| byte != 0) {
+                    return Err(FrameError::InvalidBody { ty });
+                }
+                Ok(Self::Padding { len: body.len() })
+            }
             0x01 => {
                 let mut reader = Reader::new(body);
                 let nonce = reader
@@ -241,9 +247,7 @@ impl<'a> Frame<'a> {
                     return Err(FrameError::InvalidBody { ty });
                 }
                 let code = ErrorCode::from_wire(body_varint(&mut reader, ty)?);
-                let reason = reader
-                    .read_bytes()
-                    .map_err(|_| FrameError::InvalidBody { ty })?;
+                let reason = read_reason(&mut reader, ty)?;
                 expect_end(&reader, ty)?;
                 Ok(Self::GoAway {
                     cutoffs,
@@ -254,9 +258,7 @@ impl<'a> Frame<'a> {
             0x03 => {
                 let mut reader = Reader::new(body);
                 let code = ErrorCode::from_wire(body_varint(&mut reader, ty)?);
-                let reason = reader
-                    .read_bytes()
-                    .map_err(|_| FrameError::InvalidBody { ty })?;
+                let reason = read_reason(&mut reader, ty)?;
                 expect_end(&reader, ty)?;
                 Ok(Self::ConnectionClose { code, reason })
             }
@@ -380,13 +382,13 @@ impl<'a> Frame<'a> {
                 put_varint(&mut body, cutoffs.bidirectional)?;
                 put_varint(&mut body, cutoffs.unidirectional)?;
                 put_varint(&mut body, code.to_wire())?;
-                put_bytes(&mut body, reason)?;
+                put_reason(&mut body, reason)?;
                 put_frame(out, 0x02, 0, 0, &body)
             }
             Self::ConnectionClose { code, reason } => {
                 let mut body = Vec::new();
                 put_varint(&mut body, code.to_wire())?;
-                put_bytes(&mut body, reason)?;
+                put_reason(&mut body, reason)?;
                 put_frame(out, 0x03, 0, 0, &body)
             }
             Self::MaxData { increment } => {
@@ -492,6 +494,23 @@ fn body_varint(reader: &mut Reader<'_>, ty: u64) -> Result<u64, FrameError> {
 
 fn body_u8(reader: &mut Reader<'_>, ty: u64) -> Result<u8, FrameError> {
     reader.read_u8().map_err(|_| FrameError::InvalidBody { ty })
+}
+
+fn read_reason<'a>(reader: &mut Reader<'a>, ty: u64) -> Result<&'a [u8], FrameError> {
+    let reason = reader
+        .read_bytes()
+        .map_err(|_| FrameError::InvalidBody { ty })?;
+    if reason.len() > MAX_REASON || core::str::from_utf8(reason).is_err() {
+        return Err(FrameError::InvalidBody { ty });
+    }
+    Ok(reason)
+}
+
+fn put_reason(out: &mut Vec<u8>, reason: &[u8]) -> Result<(), EncodeError> {
+    if reason.len() > MAX_REASON || core::str::from_utf8(reason).is_err() {
+        return Err(EncodeError::ValueTooLarge);
+    }
+    put_bytes(out, reason)
 }
 
 fn put_varint(out: &mut Vec<u8>, value: u64) -> Result<(), EncodeError> {

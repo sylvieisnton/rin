@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Rin contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use std::collections::BTreeMap;
 use std::future;
 use std::num::NonZeroU64;
 use std::sync::Mutex;
@@ -11,7 +12,7 @@ use rin_core::{
     IpFragmenter, IpGroup, IpReassembler, LeaseError,
 };
 use tokio::sync::mpsc;
-use tokio::time::sleep;
+use tokio::time::{Instant as TokioInstant, sleep_until, timeout};
 
 use crate::discovery::unix_time;
 use crate::services::{DatagramFlow, DatagramSender, Inbound, Input, Outbound};
@@ -23,6 +24,7 @@ use super::{Packet, control, lock};
 const DOWNLINK_CHUNK_SIZE: usize = 65_536;
 const QUEUED_CONTROLS: usize = 32;
 const DIAGNOSTIC_INTERVAL_MS: NonZeroU64 = NonZeroU64::new(1000).expect("nonzero interval");
+const EXPIRY_DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(1);
 
 struct Shared {
     lease: Lease,
@@ -34,6 +36,7 @@ pub(crate) struct Flow {
     shared: Shared,
     packets: mpsc::Receiver<Packet>,
     greetings: Vec<Vec<u8>>,
+    accepted: Vec<usize>,
     datagrams: Option<DatagramFlow>,
 }
 
@@ -45,10 +48,20 @@ impl Flow {
         requested: &[IpGroup<'_>],
     ) -> Self {
         let memberships = Mutex::default();
-        let greetings = requested
-            .iter()
-            .filter_map(|group| control::join(group, &lease, &memberships, multicast))
-            .collect();
+        let mut accepted = BTreeMap::new();
+        let mut greetings = Vec::with_capacity(requested.len());
+        for (index, group) in requested.iter().enumerate() {
+            let (joined, reply) =
+                control::join_with_address(group, &lease, &memberships, multicast);
+            if let Some(address) = joined {
+                accepted.insert(address, index);
+            }
+            if let Some(reply) = reply {
+                greetings.push(reply);
+            }
+        }
+        let mut accepted: Vec<usize> = accepted.into_values().collect();
+        accepted.sort_unstable();
         Self {
             shared: Shared {
                 lease,
@@ -57,6 +70,7 @@ impl Flow {
             },
             packets,
             greetings,
+            accepted,
             datagrams: None,
         }
     }
@@ -70,14 +84,10 @@ impl Flow {
     }
 
     pub(crate) fn configuration(&self, requested: &[IpGroup<'_>]) -> Result<Vec<u8>, ErrorCode> {
-        let memberships = lock(&self.shared.memberships);
-        let accepted: Vec<_> = requested
+        let accepted: Vec<_> = self
+            .accepted
             .iter()
-            .filter(|group| {
-                super::group::address(group.group)
-                    .is_some_and(|address| memberships.contains(address))
-            })
-            .cloned()
+            .filter_map(|&index| requested.get(index).cloned())
             .collect();
         let delivery = match self.datagrams {
             Some(_) => IpDelivery::Datagram,
@@ -96,9 +106,14 @@ impl Flow {
             packets,
             greetings,
             datagrams,
+            ..
         } = self;
         let (sender, incoming) = datagrams.map_or((None, None), |datagrams| {
             (Some(datagrams.sender), Some(datagrams.incoming))
+        });
+        let now = unix_time().map_err(|_| ErrorCode::INTERNAL)?;
+        let expiry_deadline = shared.lease.expiry.deadline().map(|deadline| {
+            TokioInstant::now() + Duration::from_secs(deadline.saturating_sub(now))
         });
         let tunnel = shared.lease.tunnel();
         let lost = async {
@@ -109,7 +124,14 @@ impl Flow {
         };
         let (replies, controls) = mpsc::channel(QUEUED_CONTROLS);
         let upload = shared.upload(inbound, incoming, replies);
-        let download = shared.download(packets, controls, greetings, sender, outbound);
+        let download = shared.download(
+            packets,
+            controls,
+            greetings,
+            sender,
+            outbound,
+            expiry_deadline,
+        );
         tokio::pin!(upload, download);
         let forwarding = async {
             tokio::select! {
@@ -118,7 +140,13 @@ impl Flow {
                     Err(code) => Err(code),
                 },
                 downloaded = &mut download => match downloaded {
-                    Ok(()) => upload.await,
+                    Ok(()) => match expiry_deadline {
+                        Some(deadline) => tokio::select! {
+                            uploaded = &mut upload => uploaded,
+                            () = sleep_until(deadline) => Err(ErrorCode::AUTHORIZATION_DENIED),
+                        },
+                        None => upload.await,
+                    },
                     Err(code) => Err(code),
                 },
             }
@@ -240,30 +268,36 @@ impl Shared {
         greetings: Vec<Vec<u8>>,
         datagrams: Option<DatagramSender>,
         outbound: &mut Outbound,
+        expiry_deadline: Option<TokioInstant>,
     ) -> Result<(), ErrorCode> {
         let mut packet_id = 0;
-        let now = unix_time().map_err(|_| ErrorCode::INTERNAL)?;
-        let remaining = self
-            .lease
-            .expiry
-            .deadline()
-            .map_or(Duration::MAX, |deadline| {
-                Duration::from_secs(deadline.saturating_sub(now))
-            });
-        let expired = sleep(remaining);
+        let expired = async {
+            match expiry_deadline {
+                Some(deadline) => sleep_until(deadline).await,
+                None => future::pending().await,
+            }
+        };
         tokio::pin!(expired);
 
         let mut chunk = greetings.concat();
         let mut uploading = true;
         loop {
-            if !chunk.is_empty() && !outbound.send(std::mem::take(&mut chunk)).await {
-                return Ok(());
+            if !chunk.is_empty() {
+                let sent = tokio::select! {
+                    sent = outbound.send(std::mem::take(&mut chunk)) => Some(sent),
+                    () = &mut expired => None,
+                };
+                match sent {
+                    Some(true) => {}
+                    Some(false) => return Ok(()),
+                    None => return Err(ErrorCode::AUTHORIZATION_DENIED),
+                }
             }
             tokio::select! {
                 () = &mut expired => {
                     let code = ErrorCode::AUTHORIZATION_DENIED;
                     if let Some(diagnostic) = control::diagnostic(code, self.lease.mtu) {
-                        outbound.send(diagnostic).await;
+                        let _ = timeout(EXPIRY_DIAGNOSTIC_TIMEOUT, outbound.send(diagnostic)).await;
                     }
                     return Err(code);
                 }

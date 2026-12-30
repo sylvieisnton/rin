@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use rin_core::service::{DeliveryMode, ServiceId};
 use rin_core::{
-    CarrierError, ErrorCode, IpDelivery, IpFlow, MuxError, ReceivedRecord, Role, SecureError,
-    Session, SessionError, SessionEvent, StreamCutoffs, StreamId, Transmit, varint,
+    CarrierError, DatagramError, ErrorCode, IpDelivery, IpFlow, MuxError, ReceivedRecord, Role,
+    SecureError, Session, SessionError, SessionEvent, StreamCutoffs, StreamId, Transmit, varint,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
@@ -125,7 +125,7 @@ struct Stream {
     writes: VecDeque<PendingWrite>,
     window: Arc<SendWindow>,
     sender_open: bool,
-    send_reset: bool,
+    send_closed: bool,
     stopped: Option<ErrorCode>,
     pending_reset: Option<ErrorCode>,
     pending_stop: Option<ErrorCode>,
@@ -134,8 +134,8 @@ struct Stream {
 
 impl Stream {
     fn schedule_reset(&mut self, code: ErrorCode) {
-        if !self.send_reset {
-            self.send_reset = true;
+        if !self.send_closed {
+            self.send_closed = true;
             self.pending_reset = Some(code);
         }
         self.writes.clear();
@@ -455,7 +455,14 @@ impl Driver {
                     self.settle(stream_id)?;
                 }
             }
-            SessionEvent::StreamReset { stream_id, code } => {
+            SessionEvent::StreamReset {
+                stream_id,
+                code,
+                unreceived,
+            } => {
+                if unreceived != 0 {
+                    self.return_connection_credit(unreceived)?;
+                }
                 if let Some(stream) = self.streams.get_mut(&stream_id)
                     && let Some(incoming) = stream.incoming.take()
                 {
@@ -463,8 +470,24 @@ impl Driver {
                     self.settle(stream_id)?;
                 }
             }
+            SessionEvent::DataBlocked { .. } => {
+                if self.consumed != 0 {
+                    let increment = std::mem::take(&mut self.consumed);
+                    self.session.grant_data(increment)?;
+                }
+            }
+            SessionEvent::StreamDataBlocked { stream_id, .. } => {
+                if let Some(stream) = self.streams.get_mut(&stream_id)
+                    && stream.incoming.is_some()
+                    && stream.consumed != 0
+                {
+                    let increment = std::mem::take(&mut stream.consumed);
+                    self.session.grant_stream_data(stream_id, increment)?;
+                }
+            }
             SessionEvent::StopSending { stream_id, code } => {
                 if let Some(stream) = self.streams.get_mut(&stream_id) {
+                    stream.sender_open = false;
                     stream.stopped = Some(code);
                     stream.window.fail(Failure::Reset(code));
                     stream.schedule_reset(code);
@@ -537,7 +560,8 @@ impl Driver {
                 reply,
             } => {
                 let registered = self.register(stream_id, flow_id, kind);
-                if reply.send(registered).is_err() {
+                let ok = registered.is_ok();
+                if reply.send(registered).is_err() && ok {
                     self.retire(flow_id);
                 }
             }
@@ -570,11 +594,15 @@ impl Driver {
                 max_datagram_size,
             )?,
         }
-        let payload_limit = self
+        let Some(payload_limit) = self
             .session
             .datagram_payload_limit(flow_id)
-            .unwrap_or(0)
-            .saturating_sub(GENERATION_HEADROOM);
+            .and_then(|limit| limit.checked_sub(GENERATION_HEADROOM))
+            .filter(|limit| *limit > 0)
+        else {
+            self.session.retire_datagram_flow(flow_id);
+            return Err(ClientError::DatagramTunnelUnavailable);
+        };
         let (sender, incoming) = mpsc::channel(FLOW_QUEUE_DEPTH);
         self.flows.insert(flow_id, sender);
         Ok(Registered {
@@ -599,6 +627,9 @@ impl Driver {
             Ok(record) => {
                 let _ = sender.try_send(record);
                 Ok(())
+            }
+            Err(SessionError::Datagram(DatagramError::KeyUpdateRequired)) => {
+                self.session.key_update().map(drop)
             }
             Err(SessionError::Datagram(_)) => Ok(()),
             Err(error) => Err(error),
@@ -708,7 +739,7 @@ impl Driver {
                     writes: VecDeque::new(),
                     window: Arc::clone(&window),
                     sender_open: true,
-                    send_reset: false,
+                    send_closed: false,
                     stopped: None,
                     pending_reset: None,
                     pending_stop: None,
@@ -769,11 +800,12 @@ impl Driver {
                 let length = remaining.min(limit);
                 let last = length == remaining;
                 let end = write.offset + length;
-                self.session.send_data(
-                    stream_id,
-                    &write.data[write.offset..end],
-                    write.fin && last,
-                )?;
+                let fin = write.fin && last;
+                self.session
+                    .send_data(stream_id, &write.data[write.offset..end], fin)?;
+                if fin {
+                    stream.send_closed = true;
+                }
                 write.offset = end;
                 if last && let Some(write) = stream.writes.pop_front() {
                     write.reservation.release();
@@ -781,6 +813,9 @@ impl Driver {
             } else {
                 let fin = gather(&mut stream.writes, &mut self.gathered, limit);
                 self.session.send_data(stream_id, &self.gathered, fin)?;
+                if fin {
+                    stream.send_closed = true;
+                }
             }
         }
         self.settle(stream_id)?;

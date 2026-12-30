@@ -9,7 +9,9 @@ mod webtransport;
 
 use std::time::Duration;
 
-use rin_core::{CarrierError, CarrierShape, CompletedCover, CoverPhase, CoverStep, RecordLimits};
+use rin_core::{
+    CarrierError, CarrierShape, CompletedCover, CoverPhase, CoverStep, ProfileId, RecordLimits,
+};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -157,6 +159,24 @@ pub async fn dial(
     trust: &ServerTrust,
     tls: &TlsClient,
 ) -> Result<Dialed, ClientError> {
+    let profile_matches = match config.profile_id() {
+        ProfileId::NONE => config.carrier != CarrierKind::Http2,
+        ProfileId::HTTPS_WS => config.carrier == CarrierKind::WebSocket,
+        ProfileId::H2_STREAM => config.carrier == CarrierKind::Http2,
+        ProfileId::QUIC_WEBTRANSPORT => config.carrier == CarrierKind::WebTransport,
+        _ => false,
+    };
+    if !profile_matches {
+        return Err(if config.carrier == CarrierKind::Http2 {
+            ClientError::ProfileRequired {
+                carrier: config.carrier,
+            }
+        } else {
+            ClientError::ProfileCarrierMismatch {
+                carrier: config.carrier,
+            }
+        });
+    }
     config.check_endpoint(&trust.endpoint, trust.subprotocol.as_deref())?;
     tokio::time::timeout(DIAL_TIMEOUT, dial_selected(config, trust, tls))
         .await
@@ -183,6 +203,8 @@ fn merge_headers(
     headers: &mut Vec<(String, String)>,
     configured: &[(String, String)],
 ) -> Result<(), ClientError> {
+    let mut placed = vec![false; headers.len()];
+    let mut cursor = 0;
     for (name, value) in configured {
         let lowercase = name.to_ascii_lowercase();
         if RESERVED_HEADERS.contains(&lowercase.as_str())
@@ -190,13 +212,30 @@ fn merge_headers(
         {
             return Err(ClientError::ReservedHeader { name: name.clone() });
         }
-        match headers
-            .iter_mut()
-            .find(|(existing, _)| existing.eq_ignore_ascii_case(name))
+        if let Some(offset) = headers[cursor..]
+            .iter()
+            .position(|(existing, _)| existing.eq_ignore_ascii_case(name))
         {
-            Some(header) => *header = (name.clone(), value.clone()),
-            None => headers.push((name.clone(), value.clone())),
+            let index = cursor + offset;
+            headers[index] = (name.clone(), value.clone());
+            placed[index] = true;
+            cursor = index + 1;
+            continue;
         }
+        if let Some(index) =
+            headers[..cursor]
+                .iter()
+                .enumerate()
+                .position(|(index, (existing, _))| {
+                    !placed[index] && existing.eq_ignore_ascii_case(name)
+                })
+        {
+            headers.remove(index);
+            placed.remove(index);
+        }
+        headers.push((name.clone(), value.clone()));
+        placed.push(true);
+        cursor = headers.len();
     }
     Ok(())
 }

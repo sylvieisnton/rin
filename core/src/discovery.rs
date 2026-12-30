@@ -281,6 +281,11 @@ impl RawDiscovery {
             return Err(DiscoveryError::MissingEndpoints);
         }
         for (endpoint, url) in &self.endpoints {
+            if endpoint.is_empty() || matches!(endpoint.as_str(), "tcp" | "ws") {
+                return Err(DiscoveryError::InsecureEndpoint {
+                    endpoint: endpoint.clone(),
+                });
+            }
             let scheme = match endpoint.as_str() {
                 "websocket" => "wss://",
                 DIRECT_TLS_ENDPOINT => "tls://",
@@ -290,7 +295,7 @@ impl RawDiscovery {
                 if endpoint == DIRECT_TLS_ENDPOINT {
                     return is_host_and_port(rest);
                 }
-                !rest.is_empty()
+                is_https_url_rest(rest)
             });
             if !valid {
                 return Err(DiscoveryError::InsecureEndpoint {
@@ -319,7 +324,14 @@ impl RawDiscovery {
             {
                 return Err(DiscoveryError::DuplicateProfile(raw.id));
             }
-            if !raw.path.starts_with('/') || raw.path.contains("://") {
+            if !raw.path.starts_with('/')
+                || raw.path.starts_with("//")
+                || raw.path.contains("://")
+                || !raw
+                    .path
+                    .bytes()
+                    .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'#' | b'\\'))
+            {
                 return Err(DiscoveryError::InvalidProfilePath(raw.path));
             }
             profiles.push(DiscoveryProfile {
@@ -357,12 +369,40 @@ fn signature_input(body: &[u8]) -> Result<Vec<u8>, DiscoveryError> {
 }
 
 fn is_host_and_port(authority: &str) -> bool {
-    authority.rsplit_once(':').is_some_and(|(host, port)| {
-        !host.is_empty()
-            && !authority.contains('/')
-            && port.bytes().all(|byte| byte.is_ascii_digit())
-            && port.parse::<u16>().is_ok_and(|port| port != 0)
-    })
+    if authority
+        .bytes()
+        .any(|byte| !byte.is_ascii_graphic() || matches!(byte, b'/' | b'?' | b'#' | b'@' | b'\\'))
+    {
+        return false;
+    }
+    let Some((host, port)) = authority.rsplit_once(':') else {
+        return false;
+    };
+    if host.is_empty()
+        || port.is_empty()
+        || !port.bytes().all(|byte| byte.is_ascii_digit())
+        || !port.parse::<u16>().is_ok_and(|port| port != 0)
+    {
+        return false;
+    }
+    if let Some(inner) = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        return inner.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    if host.contains(':') || host.contains('[') || host.contains(']') {
+        return false;
+    }
+    host.parse::<std::net::Ipv4Addr>().is_ok() || crate::socket::valid_hostname(host)
+}
+
+fn is_https_url_rest(rest: &str) -> bool {
+    if rest.is_empty() || !rest.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !authority.is_empty()
 }
 
 fn decode_key(input: &str) -> Option<[u8; 32]> {

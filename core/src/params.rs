@@ -66,6 +66,9 @@ impl<'a> Service<'a> {
         let max_version = read_u16(&mut reader)?;
         let metadata = reader.read_bytes()?;
         expect_end(TYPE_SERVICE, &reader)?;
+        if min_version > max_version {
+            return Err(ParamsError::MalformedValue { ty: TYPE_SERVICE });
+        }
         Ok(Self {
             service,
             min_version,
@@ -75,6 +78,9 @@ impl<'a> Service<'a> {
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.min_version > self.max_version {
+            return Err(EncodeError::ValueTooLarge);
+        }
         varint::encode_into(self.service, out)?;
         out.extend_from_slice(&self.min_version.to_be_bytes());
         out.extend_from_slice(&self.max_version.to_be_bytes());
@@ -98,6 +104,9 @@ impl<'a> Extension<'a> {
         let max_version = read_u16(&mut reader)?;
         let metadata = reader.read_bytes()?;
         expect_end(TYPE_EXTENSION, &reader)?;
+        if min_version > max_version || !valid_extension_name(name) {
+            return Err(ParamsError::MalformedValue { ty: TYPE_EXTENSION });
+        }
         Ok(Self {
             name,
             min_version,
@@ -107,6 +116,9 @@ impl<'a> Extension<'a> {
     }
 
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+        if self.min_version > self.max_version || !valid_extension_name(self.name) {
+            return Err(EncodeError::ValueTooLarge);
+        }
         put_bytes(out, self.name)?;
         out.extend_from_slice(&self.min_version.to_be_bytes());
         out.extend_from_slice(&self.max_version.to_be_bytes());
@@ -255,7 +267,7 @@ impl<'a> SessionParams<'a> {
             })
             .flatten()
         {
-            if !entries.iter().any(|param| param.ty() == *required) {
+            if !is_known(*required) || !entries.iter().any(|param| param.ty() == *required) {
                 return Err(ParamsError::MissingRequired { ty: *required });
             }
         }
@@ -410,6 +422,27 @@ impl<'a> SessionParams<'a> {
         }
     }
 
+    #[cfg(feature = "crypto")]
+    pub(crate) fn wrong_direction_client(&self) -> Option<u64> {
+        self.entries.iter().find_map(|param| match param.ty() {
+            TYPE_SERVER_NAME
+            | TYPE_SERVICE
+            | TYPE_EXTENSION
+            | TYPE_AUTH_METHOD
+            | TYPE_SERVER_TIME
+            | TYPE_PROFILE_SELECTED => Some(param.ty()),
+            _ => None,
+        })
+    }
+
+    #[cfg(feature = "crypto")]
+    pub(crate) fn wrong_direction_server(&self) -> Option<u64> {
+        self.entries.iter().find_map(|param| match param.ty() {
+            TYPE_PROFILE => Some(param.ty()),
+            _ => None,
+        })
+    }
+
     fn get_u32(&self, ty: u64) -> Option<u32> {
         match self.get(ty) {
             Some(
@@ -497,7 +530,35 @@ fn is_repeatable(ty: u64) -> bool {
 }
 
 fn is_unique(ty: u64) -> bool {
-    ty <= TYPE_PROFILE_SELECTED && !is_repeatable(ty)
+    is_known(ty) && !is_repeatable(ty)
+}
+
+fn is_known(ty: u64) -> bool {
+    ty <= 0x09 || (0x0b..=TYPE_PROFILE_SELECTED).contains(&ty)
+}
+
+pub(crate) fn valid_extension_name(name: &[u8]) -> bool {
+    let mut segments = name.split(|&byte| byte == b'.').peekable();
+    let Some(first) = segments.next() else {
+        return false;
+    };
+    let valid_segment = |segment: &[u8], first: bool| {
+        let mut bytes = segment.iter();
+        let Some(&head) = bytes.next() else {
+            return false;
+        };
+        if !head.is_ascii_lowercase() {
+            return false;
+        }
+        bytes.all(|&byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || (!first && matches!(byte, b'_' | b'-'))
+        })
+    };
+    valid_segment(first, true)
+        && segments.peek().is_some()
+        && segments.all(|segment| valid_segment(segment, false))
 }
 
 fn parse_param<'a>(ty: u64, value: &'a [u8]) -> Result<Param<'a>, ParamsError> {

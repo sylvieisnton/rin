@@ -134,19 +134,18 @@ impl Camouflage {
     }
 
     pub(crate) fn post<B>(&self, request: &Request<B>, server_name: Option<&str>) -> Option<Post> {
-        let profile = self.http2_profile.as_ref()?;
         if request.method() != Method::POST {
             return None;
         }
         let path = request.uri().path_and_query()?.as_str();
-        if path != profile.path && self.http2_path.as_deref() != Some(path) {
+        let matches_profile = self
+            .http2_profile
+            .as_ref()
+            .is_some_and(|profile| profile.path == path);
+        if !matches_profile && self.http2_path.as_deref() != Some(path) {
             return None;
         }
-        let headers = request.headers();
-        if headers.contains_key(CONTENT_LENGTH) || headers.contains_key(CONTENT_ENCODING) {
-            return Some(Post::Malformed);
-        }
-        self.policy(Cover {
+        let policy = self.policy(Cover {
             profile: ProfileId::H2_STREAM,
             path,
             server_name: server_name?,
@@ -154,8 +153,12 @@ impl Camouflage {
             method: "POST",
             subprotocol: None,
             response: CoverStep::HttpResponse,
-        })
-        .map(Post::Tunnel)
+        })?;
+        let headers = request.headers();
+        if headers.contains_key(CONTENT_LENGTH) || headers.contains_key(CONTENT_ENCODING) {
+            return Some(Post::Malformed);
+        }
+        Some(Post::Tunnel(policy))
     }
 
     pub(crate) fn signals<B>(&self, request: &Request<B>) -> bool {
@@ -172,11 +175,15 @@ impl Camouflage {
             .next()
             .is_some_and(|value| value.as_bytes() == SDP_CONTENT_TYPE.as_bytes())
             && content_types.next().is_none();
-        let allowed_origin = headers.get_all(ORIGIN).iter().all(|origin| {
-            self.webrtc_origins
+        let mut origins = headers.get_all(ORIGIN).iter();
+        let allowed_origin = match (origins.next(), origins.next()) {
+            (None, _) => true,
+            (Some(origin), None) => self
+                .webrtc_origins
                 .iter()
-                .any(|allowed| allowed.as_bytes().eq_ignore_ascii_case(origin.as_bytes()))
-        });
+                .any(|allowed| allowed.as_bytes().eq_ignore_ascii_case(origin.as_bytes())),
+            (Some(_), Some(_)) => false,
+        };
         is_offer && allowed_origin
     }
 

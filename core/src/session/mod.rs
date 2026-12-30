@@ -8,7 +8,7 @@ use crate::camouflage::{
 use crate::crypto::TrafficSecrets;
 use crate::frame::{Frame, frames};
 use crate::mux::{Mux, MuxLimits, Role};
-use crate::params::{SessionParams, TYPE_PROFILE_SELECTED};
+use crate::params::{ParamsError, SessionParams, TYPE_PROFILE_SELECTED};
 use crate::record::{RecordType, records};
 use crate::secure::{AEAD_TAG_SIZE, RecordCipher};
 use crate::varint;
@@ -72,6 +72,7 @@ pub struct Session {
     profile_policy: Option<ProfilePolicy>,
     reject_profile: bool,
     close_queued: bool,
+    negotiated_features: u64,
     idle_timeout: Duration,
     last_receive: Instant,
 }
@@ -97,14 +98,19 @@ impl Session {
         let profile = policy
             .as_ref()
             .map_or(ProfileId::NONE, ProfilePolicy::profile);
-        if params.get(TYPE_PROFILE_SELECTED).is_some() {
-            return Err(ShapingError::ProfileDirection.into());
+        if let Some(ty) = params.wrong_direction_client() {
+            if ty == TYPE_PROFILE_SELECTED {
+                return Err(ShapingError::ProfileDirection.into());
+            }
+            return Err(ParamsError::MalformedValue { ty }.into());
         }
         if offered.iter().any(|entry| entry.id != profile.get()) {
             return Err(ShapingError::ProfilePolicyMismatch.into());
         }
         Self::check_profile(policy.as_ref(), offered, profile.get())?;
-        let idle_timeout = Duration::from_millis(u64::from(config.idle_timeout_ms));
+        let idle_timeout = Duration::from_millis(u64::from(
+            config.idle_timeout_ms.min(params.idle_timeout_ms()),
+        ));
         let mut session = Self {
             role: Role::Client,
             state: SessionState::WaitServerHello,
@@ -134,6 +140,7 @@ impl Session {
             profile_policy: policy,
             reject_profile: false,
             close_queued: false,
+            negotiated_features: 0,
             idle_timeout,
             last_receive: Instant::now(),
         };
@@ -150,7 +157,7 @@ impl Session {
         policy: ProfilePolicy,
     ) -> Result<Self, SessionError> {
         let params = SessionParams::parse(&config.params)?;
-        if params.profiles().is_some() {
+        if params.wrong_direction_server().is_some() {
             return Err(ShapingError::ProfileDirection.into());
         }
         if params.get(TYPE_PROFILE_SELECTED).is_some()
@@ -192,6 +199,7 @@ impl Session {
             profile_policy: policy,
             reject_profile: false,
             close_queued: false,
+            negotiated_features: 0,
             idle_timeout,
             last_receive: Instant::now(),
         }
@@ -380,6 +388,7 @@ impl Session {
         }
         if self.state == SessionState::Closing {
             self.state = SessionState::Closed;
+            self.clear_all_secrets();
         }
         Ok(None)
     }
@@ -533,6 +542,61 @@ impl Session {
     fn note_receive(&mut self) {
         self.last_receive = Instant::now();
     }
+
+    pub(super) fn clear_client_secrets(&mut self) {
+        if let Some(mut client) = self.client.take() {
+            zero_bytes(&mut client.client_eph_private);
+            if let ClientAuth::Token {
+                mut token,
+                mut signing_key,
+            } = client.auth
+            {
+                zero_bytes(&mut token);
+                zero_bytes(&mut signing_key);
+            }
+        }
+    }
+
+    pub(super) fn clear_server_secrets(&mut self) {
+        if let Some(mut server) = self.server.take() {
+            zero_bytes(&mut server.identity_private);
+            zero_bytes(&mut server.token_private_key);
+            zero_bytes(&mut server.server_eph_private);
+            if let Some(mut retry) = server.retry.take() {
+                zero_bytes(&mut retry.secret);
+            }
+        }
+    }
+
+    pub(super) fn clear_traffic_secrets(&mut self) {
+        if let Some(mut traffic) = self.traffic.take() {
+            zero_bytes(&mut traffic.c2s);
+            zero_bytes(&mut traffic.s2c);
+        }
+        self.ch_body.clear();
+        self.sh_body.clear();
+    }
+
+    pub(super) fn clear_all_secrets(&mut self) {
+        self.clear_client_secrets();
+        self.clear_server_secrets();
+        self.clear_traffic_secrets();
+        self.send_cipher = None;
+        self.recv_cipher = None;
+        self.datagrams = None;
+    }
+
+    pub(super) fn fail_closed(&mut self) {
+        self.state = SessionState::Closed;
+        self.outbound.clear();
+        self.pending_frames.clear();
+        self.clear_all_secrets();
+    }
+}
+
+fn zero_bytes(bytes: &mut [u8]) {
+    bytes.fill(0);
+    core::hint::black_box(bytes);
 }
 
 fn data_budget(stream_id: u64, frame_budget: usize) -> usize {
@@ -551,14 +615,4 @@ fn peer_mux_limits(params: &SessionParams<'_>) -> MuxLimits {
         params.initial_max_data(),
         params.initial_max_stream_data(),
     )
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right)
-        .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-        == 0
 }

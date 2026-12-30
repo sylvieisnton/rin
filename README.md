@@ -1,8 +1,10 @@
 # rin
 
 Rin is a Layer 3 VPN protocol for carrying IPv4 and IPv6 packets between a
-client and a relay. It runs a mutually authenticated, encrypted session over
-an explicitly selected transport. The same session can carry individual TCP
+client and a relay. It encrypts each session over an explicitly selected
+transport and always authenticates the relay. Clients prove possession of
+their token-bound key unless the relay explicitly permits anonymous access
+and the client selects it. The same session can carry individual TCP
 and UDP flows alongside the IP tunnel, and deployments can opt into traffic
 camouflage.
 
@@ -39,7 +41,8 @@ credentials, relay and client configuration, and VPN deployment notes.
 | Relay implementation under `server/` | [AGPL-3.0-only](server/LICENSE) |
 | Protocol specification under `protocol/` | [CC-BY-4.0](protocol/LICENSE) |
 
-The relay license applies to the relay implementation as it is added. Third-party materials and files with separate license notices retain their own terms. See [THIRD-PARTY.md](THIRD-PARTY.md).
+Third-party materials and files with separate license notices retain their own
+terms. See [THIRD-PARTY.md](THIRD-PARTY.md).
 
 For copyright and attribution, see [COPYRIGHT.md](COPYRIGHT.md) and
 [NOTICE.md](NOTICE.md). For operating a relay or using the Rin name, see

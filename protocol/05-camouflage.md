@@ -72,7 +72,7 @@ For profiles that imitate an existing protocol, the session starts with a cover 
 
 - `https-ws`
     - The client opens a TLS connection to the server with SNI set to the configured server name and ALPN `http/1.1`.
-    - The client sends a valid HTTP/1.1 request for the configured path with ordinary headers (`Host`, `User-Agent`, `Upgrade: websocket`, `Connection: Upgrade`, a fresh `Sec-WebSocket-Key`, and `Sec-WebSocket-Version: 13`). The subprotocol offer is a plausible generic token (section 11.1), not `rin/1`.
+    - The client sends a valid HTTP/1.1 request for the configured path with ordinary headers (`Host`, `User-Agent`, `Upgrade: websocket`, `Connection: Upgrade`, a fresh `Sec-WebSocket-Key`, and `Sec-WebSocket-Version: 13`). Under profile 1, the subprotocol offer MUST be a plausible generic token (section 11.1) and MUST NOT be `rin/1`.
     - The server answers `101 Switching Protocols` with the matching accept key and the selected subprotocol.
     - Only then does the client send its first Rin record.
     - A browser client SHOULD use a browser-consistent header set and MUST NOT claim a user agent it cannot plausibly be. Header order, casing, and OPTIONAL headers are configured per profile to match the claimed stack.
@@ -126,7 +126,7 @@ Delays add latency and MUST be opt-in. A profile that adds delay SHOULD report t
 - Paths
     - The Rin endpoint path is configured and MAY be any plausible path, including one that looks like an ordinary API or static asset. The discovery document lists the real endpoints, while clients with a pinned key or configured URL do not need discovery.
 - WebSocket subprotocol
-    - Configured per deployment (section 11.1). Camouflaged deployments SHOULD use a generic token like `binary`, `chat`, or an application token instead of `rin/1`.
+    - Configured per deployment (section 11.1). Profile 1 (`https-ws`) MUST use a generic token like `binary`, `chat`, or an application token instead of `rin/1`; other camouflaged deployments SHOULD do the same.
 - WebTransport and WebRTC
     - Paths are likewise ordinary.
 - TLS and SNI
@@ -164,7 +164,7 @@ For `rin-shape` version 1, a timing draw indexes `[0, 1, 2, 4, 8, 16, 32, 64]` m
 
 ### 5.9.4 Cover traffic
 
-When cover is due and the application has nothing to send, the sender may emit a PADDING-only record or cover frame so the size and timing sequence continues. Cover traffic is bounded by `max_cover_rate` bytes per second and `cover_budget` total bytes. When the budget runs out, cover traffic stops without failing the session; real records continue using the negotiated policy.
+When cover is due and the application has nothing to send, the sender MAY emit a PADDING-only record so the size and timing sequence continues. Cover traffic is bounded by `max_cover_rate` bytes per second and `cover_budget` total bytes. When the budget runs out, cover traffic stops without failing the session; real records continue using the negotiated policy.
 
 ### 5.9.5 Receiver behavior
 

@@ -58,6 +58,10 @@ pub async fn connect(
         cover,
         datagrams,
     } = dial(config, trust, tls).await?;
+    if datagrams.is_none() && required & FEATURE_IP_DATAGRAM != 0 {
+        let _ = sender.close(None).await;
+        return Err(ClientError::DatagramTunnelUnavailable);
+    }
     let max_record_size = max_record_size(config);
     receiver.set_limits(RecordLimits::new(max_record_size)?);
     let mut offered = required | FEATURE_UDP_DELIVERY_MODES;
@@ -90,12 +94,23 @@ pub async fn connect(
         _ => Session::new_client(client)?,
     };
 
-    tokio::time::timeout(
+    if let Err(error) = tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
         handshake(&mut session, &sender, &mut receiver),
     )
     .await
-    .unwrap_or(Err(ClientError::HandshakeTimeout))?;
+    .unwrap_or(Err(ClientError::HandshakeTimeout))
+    {
+        let framing_error = match &error {
+            ClientError::Carrier(framing_error) => Some(*framing_error),
+            _ => None,
+        };
+        let _ = sender.close(framing_error).await;
+        if matches!(error, ClientError::HandshakeRejected { .. }) {
+            receiver.drain().await;
+        }
+        return Err(error);
+    }
 
     if let Some(link) = &datagrams {
         session.limit_datagram_send(link.send_limit);

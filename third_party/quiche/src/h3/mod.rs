@@ -3123,6 +3123,7 @@ pub fn grease_value() -> u64 {
     31 * n + 33
 }
 
+#[cfg(test)]
 #[doc(hidden)]
 pub mod testing {
     use super::*;

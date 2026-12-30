@@ -354,6 +354,9 @@ async fn read_upgrade(
         let httparse::Status::Complete(head_size) = status else {
             continue;
         };
+        if head_size > MAX_RESPONSE_HEAD_SIZE {
+            return Err(ClientError::InvalidUpgrade);
+        }
         verify_upgrade(&response, policy, key)?;
         return Ok(buffer.split_off(head_size));
     }
