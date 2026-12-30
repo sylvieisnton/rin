@@ -28,6 +28,14 @@ implementation. Rin protects the client-to-relay hop: the relay can see the
 IP packets it forwards, and camouflage does not guarantee that traffic cannot
 be identified. See the [design goals and non-goals](protocol/01-design.md).
 
+## Status
+
+Rin is currently at `0.1.0` (preview). Both the client and the relay are
+Linux-only. Per [section 17 of the specification](protocol/17-conformance.md),
+protocol version 1 is not declared stable until it has been fuzzed and tested
+against a second independent implementation; wire-level changes remain possible
+prior to `1.0`.
+
 ## Getting started
 
 See the [setup and usage guide](docs/setup.md) for a Linux loopback example,
