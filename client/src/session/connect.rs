@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Rin contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use btls::rand::rand_bytes;
@@ -170,7 +171,7 @@ pub async fn connect(
     let draining = driver.draining();
     Ok(SessionHandle {
         commands,
-        driver: tokio::spawn(driver.run()),
+        driver: Mutex::new(Some(tokio::spawn(driver.run()))),
         features,
         services,
         draining,

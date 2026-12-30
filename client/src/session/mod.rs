@@ -6,6 +6,7 @@ mod datagram;
 mod driver;
 mod stream;
 
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use rin_core::StreamId;
@@ -29,7 +30,7 @@ pub use self::stream::{StreamReceiver, StreamSender};
 
 pub struct SessionHandle {
     commands: mpsc::UnboundedSender<Command>,
-    driver: JoinHandle<Result<(), ClientError>>,
+    driver: Mutex<Option<JoinHandle<Result<(), ClientError>>>>,
     features: u64,
     services: Vec<u64>,
     draining: watch::Receiver<bool>,
@@ -101,22 +102,26 @@ impl SessionHandle {
         opened.await.map_err(|_| ClientError::SessionClosed)?
     }
 
-    pub async fn shutdown(&self) {
+    pub async fn shutdown(&self) -> Result<(), ClientError> {
         let _ = self.commands.send(Command::Close);
-        self.ended().await;
+        self.join().await
     }
 
     pub async fn close(self) -> Result<(), ClientError> {
-        let _ = self.commands.send(Command::Close);
-        self.closed().await
+        self.shutdown().await
     }
 
     pub async fn closed(self) -> Result<(), ClientError> {
-        let Self {
-            commands: _commands,
-            driver,
-            ..
-        } = self;
+        self.join().await
+    }
+
+    async fn join(&self) -> Result<(), ClientError> {
+        let driver = self
+            .driver
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or(ClientError::SessionClosed)?;
         driver.await.unwrap_or(Err(ClientError::SessionClosed))
     }
 }

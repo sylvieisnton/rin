@@ -155,7 +155,7 @@ fn tunnel(path: &Path) -> Result<(), ClientError> {
         report_latency(&session);
         let tunnelled = run_tunnel(&session, &vpn, &relay_addresses, shutdown).await;
         let closed = session.close().await;
-        tunnelled.and(closed)
+        closed.and(tunnelled)
     })
 }
 
@@ -220,11 +220,8 @@ fn passthrough(
             }
         };
         tokio::select! {
-            forwarded = forwarding => forwarded,
-            () = &mut shutdown => {
-                session.shutdown().await;
-                Ok(())
-            }
+            forwarded = forwarding => session.shutdown().await.and(forwarded),
+            () = &mut shutdown => session.shutdown().await,
         }
     })
 }
