@@ -1,11 +1,11 @@
-# Rin name and branding policy
+# rin name and branding policy
 
-Rin identifies the official project and its releases. To the extent that the
+rin identifies the official project and its releases. To the extent that the
 applicable owner holds enforceable trademark or related rights, those rights are
 reserved unless expressly granted. No registration is claimed by this policy.
 
 Independent service operators may use truthful descriptions such as “Powered by
-Rin” or “Supports the Rin protocol” to describe services under their own names.
+rin” or “Supports the rin protocol” to describe services under their own names.
 An independent implementation may accurately describe its
 compatibility to the extent permitted by applicable law. Do not misrepresent the
 origin of software, imply an endorsement or certification that has not been

@@ -1,8 +1,8 @@
 # Third-party software and notices
 
-Rin uses third-party dependencies listed in its Cargo manifests and `Cargo.lock`.
+rin uses third-party dependencies listed in its Cargo manifests and `Cargo.lock`.
 Such dependencies and any separately licensed files remain under their own
-licenses, not under Rin's first-party licenses merely by being included in the
+licenses, not under rin's first-party licenses merely by being included in the
 project.
 
 ## Dependency license audit (locked workspace, `0.1.0`)
@@ -75,7 +75,7 @@ from the locked Cargo registry sources before packaging):
 | --- | --- | --- |
 | `third_party/quiche` | `svipall-quic` 2.11.0 from crates.io (https://github.com/illien-dev/svipall), a patched copy of Cloudflare `quiche` 0.24.9 | BSD-2-Clause AND BSD-3-Clause (Cloudflare `third_party/quiche/COPYING`, Google notice in `src/minmax.rs`, Chromium `third_party/quiche/LICENSE-CHROMIUM`) |
 
-The origin and the Rin changes are recorded in `third_party/quiche/UPSTREAM.md`
+The origin and the rin changes are recorded in `third_party/quiche/UPSTREAM.md`
 and `third_party/quiche/PATCHES.md`. Binary distributions must reproduce
 `third_party/quiche/COPYING`, the Google notice in
 `third_party/quiche/src/minmax.rs`, and `third_party/quiche/LICENSE-CHROMIUM`.
@@ -88,4 +88,4 @@ headers (`LGPL-2.1 OR BSD-2-Clause`) and Linux user-space API headers
 repository.
 
 Do not claim that third-party dependencies are owned by the project or licensed
-under Rin's terms. Re-verify this inventory whenever `Cargo.lock` changes.
+under rin's terms. Re-verify this inventory whenever `Cargo.lock` changes.

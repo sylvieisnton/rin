@@ -17,7 +17,7 @@
   HTTP/3 values advertise a QPACK dynamic table that the decoder does not
   implement, so a peer that uses the table cannot be decoded.
 
-## Added by Rin
+## Added by rin
 
 - `src/selfsigned.rs` and `src/h3/ffi.rs` are removed.
 - The manifest is rewritten as a standalone package with `publish = false`.

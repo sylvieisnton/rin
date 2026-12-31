@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Rin contributors
+# Copyright (c) 2026 rin contributors
 # SPDX-License-Identifier: Apache-2.0
 tls.signature_algorithms: chrome=0904,0905,0906,0403,0804,0401,0503,0805,0501,0806,0601 rin=0403,0804,0401,0503,0805,0501,0806,0601
 tls.trust_anchors: chrome=present rin=absent

@@ -8,7 +8,7 @@ publication.
 
 ## Ownership
 
-Sylvia Calabrese is the creator and intended governing owner of the official Rin
+Sylvia Calabrese is the creator and intended governing owner of the official rin
 project. Avery Sheely is the designated main contributor. Each retains copyright
 in the material they lawfully own. Neither automatically owns the other's work,
 and contribution to the same repository does not itself create a copyright
@@ -16,7 +16,7 @@ transfer. Jointly authored material and third-party rights must be reviewed
 separately.
 
 Hosting or administering the project within an organization does not itself
-convey copyright or ownership of Rin. The organization and maintainers receive
+convey copyright or ownership of rin. The organization and maintainers receive
 only the authority and rights validly granted to them.
 
 Other contributors retain the rights they own unless and until an effective

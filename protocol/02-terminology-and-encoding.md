@@ -7,7 +7,7 @@
 | Client | The endpoint initiating the session |
 | Server | The endpoint forwarding traffic, also known as the relay |
 | Carrier | The underlying transport |
-| Session | One authenticated Rin association over a carrier |
+| Session | One authenticated rin association over a carrier |
 | Record | A carrier-delimited unit of the channel |
 | Frame | A unit of the multiplexing layer inside an APPLICATION record |
 | Stream | A unidirectional or bidirectional byte sequence |

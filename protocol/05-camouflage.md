@@ -2,15 +2,15 @@
 
 ## 5.1 Scope
 
-Rin can be made hard to identify on the wire by selecting a camouflage profile. A profile controls:
+rin can be made hard to identify on the wire by selecting a camouflage profile. A profile controls:
 - The outer carrier and its URI shape, such as WebSocket over TLS on an ordinary path or WebTransport
 - Record sizing: fixed, padded, or bounded random sizes
 - Padding policy for application records
 - Timing: delays, coalescing, and OPTIONAL cover traffic
-- The initial cover exchange before any Rin-specific bytes
+- The initial cover exchange before any rin-specific bytes
 - OPTIONAL client-side request shaping, including header order and user-agent consistency
 
-A profile only changes how Rin bytes are framed, sized, and timed inside the carrier. It does not change RIN-SEC, RIN-MUX, services, or Layer 3 semantics. Profile `none` is the default and is fully specified. Profiled layouts are defined by their observable contract so implementations agree.
+A profile only changes how rin bytes are framed, sized, and timed inside the carrier. It does not change RIN-SEC, RIN-MUX, services, or Layer 3 semantics. Profile `none` is the default and is fully specified. Profiled layouts are defined by their observable contract so implementations agree.
 
 This section targets censors that block by destination, protocol fingerprint, or traffic shape. It does not defeat a censor that blocks the cover protocol itself or performs active probing, and it only raises the cost of statistical classification. See section 5.10.
 
@@ -21,9 +21,9 @@ This section targets censors that block by destination, protocol fingerprint, or
 - Explicit selection
     - A profile is chosen by configuration or by the signed discovery document. A client MUST NOT silently switch profiles when one fails, and MUST NOT treat a profile mismatch as permission to speak unprofiled.
 - Consistent cover semantics
-    - If a profile imitates a protocol, the exchange MUST look plausible for that protocol: valid-looking HTTP, plausible sizes and timing, and no Rin markers before the cover phase completes.
+    - If a profile imitates a protocol, the exchange MUST look plausible for that protocol: valid-looking HTTP, plausible sizes and timing, and no rin markers before the cover phase completes.
 - Server decides, client proposes
-    - The client offers profiles, and the server accepts one or closes. The accepted profile is authenticated inside the Rin handshake, so a man in the middle cannot force another profile.
+    - The client offers profiles, and the server accepts one or closes. The accepted profile is authenticated inside the rin handshake, so a man in the middle cannot force another profile.
 - Bounded cost
     - Padding and delays are bounded by local policy and the peer's advertised receive limit so a profile cannot cause unbounded bandwidth or latency.
 
@@ -31,7 +31,7 @@ This section targets censors that block by destination, protocol fingerprint, or
 
 | ID | Name | Carrier | Summary |
 | --- | --- | --- | --- |
-| 0 | `none` | any | Unprofiled Rin records |
+| 0 | `none` | any | Unprofiled rin records |
 | 1 | `https-ws` | WebSocket over TLS | HTTP/1.1 upgrade on a normal path, padded records |
 | 2 | `h2-stream` | HTTP/2 over TLS | HTTP/2 POST stream |
 | 3 | `quic-webtransport` | WebTransport | HTTP/3 CONNECT, QUIC datagrams for IP/UDP |
@@ -68,22 +68,22 @@ Rules:
 
 ## 5.5 Cover phase
 
-For profiles that imitate an existing protocol, the session starts with a cover exchange that MUST be indistinguishable from that protocol before any Rin record is sent.
+For profiles that imitate an existing protocol, the session starts with a cover exchange that MUST be indistinguishable from that protocol before any rin record is sent.
 
 - `https-ws`
     - The client opens a TLS connection to the server with SNI set to the configured server name and ALPN `http/1.1`.
     - The client sends a valid HTTP/1.1 request for the configured path with ordinary headers (`Host`, `User-Agent`, `Upgrade: websocket`, `Connection: Upgrade`, a fresh `Sec-WebSocket-Key`, and `Sec-WebSocket-Version: 13`). Under profile 1, the subprotocol offer MUST be a plausible generic token (section 11.1) and MUST NOT be `rin/1`.
     - The server answers `101 Switching Protocols` with the matching accept key and the selected subprotocol.
-    - Only then does the client send its first Rin record.
+    - Only then does the client send its first rin record.
     - A browser client SHOULD use a browser-consistent header set and MUST NOT claim a user agent it cannot plausibly be. Header order, casing, and OPTIONAL headers are configured per profile to match the claimed stack.
 - `h2-stream`
-    - The carrier is a TLS connection with ALPN `h2`, a valid HTTP/2 connection preface and SETTINGS frame, and one POST stream (section 11.6). Rin records ride in the request body, and the server sends valid HTTP/2 response headers before Rin records.
+    - The carrier is a TLS connection with ALPN `h2`, a valid HTTP/2 connection preface and SETTINGS frame, and one POST stream (section 11.6). rin records ride in the request body, and the server sends valid HTTP/2 response headers before rin records.
 - `quic-webtransport`
-    - An HTTP/3 CONNECT to the configured path carries the Rin stream, and QUIC datagrams carry Rin datagrams. This is the ordinary WebTransport mapping on a normal path with no Rin-specific URL.
+    - An HTTP/3 CONNECT to the configured path carries the rin stream, and QUIC datagrams carry rin datagrams. This is the ordinary WebTransport mapping on a normal path with no rin-specific URL.
 
-Every cover MUST be internally consistent. If a profile claims a protocol, server responses to unauthenticated or probing clients MUST be valid for that protocol, such as a real `404`, never a Rin error.
+Every cover MUST be internally consistent. If a profile claims a protocol, server responses to unauthenticated or probing clients MUST be valid for that protocol, such as a real `404`, never a rin error.
 
-For active probing resistance, the server MUST require the exact cover exchange (valid TLS, valid HTTP, plausible path and headers) before speaking Rin. A probe that fails the cover gets a normal cover-protocol response such as a `404` or `200` page, never a Rin error. The server MAY require a per-profile pre-shared path secret or token before upgrading.
+For active probing resistance, the server MUST require the exact cover exchange (valid TLS, valid HTTP, plausible path and headers) before speaking rin. A probe that fails the cover gets a normal cover-protocol response such as a `404` or `200` page, never a rin error. The server MAY require a per-profile pre-shared path secret or token before upgrading.
 
 The `rin-core` cover gate consumes ordered milestones from the carrier. A milestone means that the carrier has already validated the corresponding protocol exchange, including any status, required headers, and message contents. The gate checks the configured server name, path, header sequence, and subprotocol where applicable; it is not a TLS, HTTP, or application protocol parser.
 
@@ -117,24 +117,24 @@ A `PADDING` frame takes at least four bytes including its header. If an applicat
 
 OPTIONAL keepalive or cover traffic sends PADDING-only records at a configured mean interval while a session is idle. It is bounded by `max_cover_rate` bytes per second and stops when the session closes. Cover traffic is never counted as application data and is discarded on receipt.
 
-Idle periods SHOULD be shaped rather than left at zero. A profile with a nonzero idle policy sends cover records at the cover protocol's typical idle cadence, such as HTTP keepalive, rather than a Rin-specific beat.
+Idle periods SHOULD be shaped rather than left at zero. A profile with a nonzero idle policy sends cover records at the cover protocol's typical idle cadence, such as HTTP keepalive, rather than a rin-specific beat.
 
 Delays add latency and MUST be opt-in. A profile that adds delay SHOULD report the added latency to the application.
 
 ## 5.8 Carrier and URI shaping
 
 - Paths
-    - The Rin endpoint path is configured and MAY be any plausible path, including one that looks like an ordinary API or static asset. The discovery document lists the real endpoints, while clients with a pinned key or configured URL do not need discovery.
+    - The rin endpoint path is configured and MAY be any plausible path, including one that looks like an ordinary API or static asset. The discovery document lists the real endpoints, while clients with a pinned key or configured URL do not need discovery.
 - WebSocket subprotocol
     - Configured per deployment (section 11.1). Profile 1 (`https-ws`) MUST use a generic token like `binary`, `chat`, or an application token instead of `rin/1`; other camouflaged deployments SHOULD do the same.
 - WebTransport and WebRTC
     - Paths are likewise ordinary.
 - TLS and SNI
-    - TLS is used for all camouflaged profiles. SNI is the real server name. Rin does not define domain fronting or fake SNI.
+    - TLS is used for all camouflaged profiles. SNI is the real server name. rin does not define domain fronting or fake SNI.
 
 ## 5.9 Statistical shaping
 
-Padding and timing alone still leave fingerprints. A classifier can separate Rin from the cover protocol by record size distributions, inter-record gaps, burst shapes, and direction changes. A shape-capable profile runs a traffic shaper on both sides.
+Padding and timing alone still leave fingerprints. A classifier can separate rin from the cover protocol by record size distributions, inter-record gaps, burst shapes, and direction changes. A shape-capable profile runs a traffic shaper on both sides.
 
 ### 5.9.1 Sender-local model
 
@@ -172,11 +172,11 @@ The receiver MUST accept any legal sequence of records regardless of shape. It d
 
 ### 5.9.6 Evaluation
 
-Shape quality is measured, not asserted. Implementations SHOULD test against an independent classifier, such as a random forest or neural network trained on labeled cover-protocol traces, and report its accuracy on Rin traces. A profile SHOULD only be claimed as shaped when classifier accuracy is close to chance and the test corpus, features, and results are published with the profile. This document claims no such result.
+Shape quality is measured, not asserted. Implementations SHOULD test against an independent classifier, such as a random forest or neural network trained on labeled cover-protocol traces, and report its accuracy on rin traces. A profile SHOULD only be claimed as shaped when classifier accuracy is close to chance and the test corpus, features, and results are published with the profile. This document claims no such result.
 
 ## 5.10 Limits of camouflage
 
-A censor can still detect Rin by:
+A censor can still detect rin by:
 - Blocking the cover protocol, origin, or IP range
 - Active probing if the server's cover behavior is inconsistent
 - Statistical analysis outside the shaping model, including multi-session correlation, long-window volume, or a mismatched cover protocol
@@ -188,9 +188,9 @@ Profiles are a mitigation, not a guarantee. Deployments SHOULD rotate paths, kee
 
 When configured, a client SHOULD:
 - Use a browser-plausible TLS fingerprint (cipher suite order and extensions) matching its cover profile, delegated to the carrier library if needed
-- Avoid Rin-specific strings in URLs, subprotocols, headers, or DNS
+- Avoid rin-specific strings in URLs, subprotocols, headers, or DNS
 - Keep cover headers consistent with the declared user agent
-- Clear or rotate caches that reveal a Rin endpoint
+- Clear or rotate caches that reveal a rin endpoint
 - Skip the discovery request entirely when a pinned key and endpoint suffice
 
 The discovery document remains as specified in section 4 because pinned-key and configured clients can bypass it, and it is fetched over HTTPS like any other API document.

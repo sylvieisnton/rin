@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Rin contributors
+// Copyright (c) 2026 rin contributors
 // SPDX-License-Identifier: Apache-2.0
 
 mod connect;

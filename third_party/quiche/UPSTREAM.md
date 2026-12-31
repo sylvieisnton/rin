@@ -7,7 +7,7 @@
 | License | BSD-2-Clause AND BSD-3-Clause (Cloudflare `COPYING`, Google notice in `src/minmax.rs`, Chromium `LICENSE-CHROMIUM` for `src/recovery/gcongestion/`) |
 
 The package keeps the name `svipall-quic` and the library name `quiche`. It is
-not a member of the Rin workspace.
+not a member of the rin workspace.
 
 ## Why it is vendored
 
@@ -15,7 +15,7 @@ not a member of the Rin workspace.
   for TLS over TCP. A binary cannot link two copies of BoringSSL.
 - It shapes the QUIC and HTTP/3 handshake after Chrome, which upstream `quiche`
   does not offer. That resemblance is the claim of the intermediate project and
-  has not been verified by Rin.
+  has not been verified by rin.
 
 ## Maintenance
 

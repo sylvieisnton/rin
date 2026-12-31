@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Rin contributors
+// Copyright (c) 2026 rin contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use std::collections::BTreeMap;

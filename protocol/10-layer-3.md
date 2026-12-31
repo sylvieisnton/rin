@@ -183,7 +183,7 @@ IPv4 limited broadcast and directed broadcast are delivered only when a `BROADCA
 
 The interface MTU is 1280 to 65535. IPv6 requires at least 1280 even when the datagram carrier is smaller, with RIN fragmentation handling the difference. Packets larger than the MTU are dropped (uplink with an `IP_MTU_EXCEEDED` diagnostic, downlink silently) and never truncated.
 
-The configured interface MTU limits inner IP packets. The outer carrier's path MTU determines how much payload fits in a Rin datagram; RIN fragmentation and reassembly handle that limit without fragmenting the inner IP packet. Inner IP path MTU discovery still relies on ordinary ICMP errors from the IP path, not Rin `DIAGNOSTIC` messages.
+The configured interface MTU limits inner IP packets. The outer carrier's path MTU determines how much payload fits in a rin datagram; RIN fragmentation and reassembly handle that limit without fragmenting the inner IP packet. Inner IP path MTU discovery still relies on ordinary ICMP errors from the IP path, not rin `DIAGNOSTIC` messages.
 
 ## 10.9 Isolation and tenancy
 

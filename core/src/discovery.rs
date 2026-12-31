@@ -9,7 +9,7 @@ use crate::crypto::{CryptoError, ed25519_public, ed25519_sign, ed25519_verify};
 
 pub const DISCOVERY_MEDIA_TYPE: &str = "application/rin-discovery+json";
 pub const DISCOVERY_PROTOCOL: &str = "rin/1";
-pub const SIGNATURE_HEADER: &str = "Rin-Signature";
+pub const SIGNATURE_HEADER: &str = "rin-signature";
 pub const MAX_DISCOVERY_SIZE: usize = 65_536;
 pub const MAX_PROFILES: usize = 32;
 pub const MANDATORY_CIPHER_SUITE: u16 = 1;

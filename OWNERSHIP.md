@@ -1,12 +1,12 @@
-# Official Rin Project Ownership and Governance
+# Official rin Project Ownership and Governance
 
 ## Project ownership
 
 Sylvia Calabrese is the creator and sole intended governing authority of the
-official Rin project, subject to applicable law, platform requirements, and
+official rin project, subject to applicable law, platform requirements, and
 independently held intellectual property rights.
 
-The official Rin project includes its official repositories, releases,
+The official rin project includes its official repositories, releases,
 documentation, specifications, development infrastructure, project identity, and
 other resources lawfully owned or administered by the Project Owner.
 
@@ -41,7 +41,7 @@ to applicable law and binding agreements.
 
 ## Designated contributor
 
-Avery Sheely is the designated main contributor to Rin.
+Avery Sheely is the designated main contributor to rin.
 
 Avery Sheely retains ownership of intellectual property that he lawfully owns,
 including his original contributions where ownership has not been otherwise
@@ -59,7 +59,7 @@ obligations.
 
 ## Contributor withdrawal
 
-The designated contributor may discontinue participation in Rin at any time.
+The designated contributor may discontinue participation in rin at any time.
 
 The designated contributor may request removal of materials that he lawfully
 owns, request changes to his administrative involvement, or withdraw from
@@ -99,7 +99,7 @@ materials only to the extent that the necessary rights have been obtained.
 
 ## Organizations and infrastructure
 
-An organization does not acquire ownership of Rin merely by hosting its
+An organization does not acquire ownership of rin merely by hosting its
 repositories, providing infrastructure, administering services, sponsoring
 development, or otherwise supporting the project.
 
@@ -125,13 +125,13 @@ license, or delegation of another party's intellectual property rights.
 ## Independent implementations
 
 Official project ownership does not establish ownership of every independent
-implementation of the Rin protocol.
+implementation of the rin protocol.
 
 Independent implementations remain subject to applicable intellectual property
 law and any licenses governing materials they incorporate.
 
 The Project Owner retains authority to determine which implementations,
-specifications, and releases are officially recognized by the Rin project.
+specifications, and releases are officially recognized by the rin project.
 
 ## Limitations
 

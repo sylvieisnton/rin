@@ -1,8 +1,8 @@
-# Contributing to Rin
+# Contributing to rin
 
 ## General contribution policy
 
-Rin welcomes bug reports, feature suggestions, test results, technical
+rin welcomes bug reports, feature suggestions, test results, technical
 discussion, and other feedback.
 
 The Project Owner retains final authority over the review, acceptance,
@@ -15,7 +15,7 @@ material that you are not authorized to share.
 
 ## Designated contributor
 
-Avery Sheely is the designated main contributor to Rin.
+Avery Sheely is the designated main contributor to rin.
 
 Avery Sheely retains copyright ownership of original materials that he lawfully
 owns.
@@ -95,7 +95,7 @@ Third-party materials remain subject to their applicable terms.
 ## Project governance
 
 Only the Project Owner or expressly authorized maintainers may accept
-contributions into the official Rin project.
+contributions into the official rin project.
 
 Contribution does not independently establish project ownership, administrative
 authority, voting rights, release authority, or licensing authority.

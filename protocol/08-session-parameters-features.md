@@ -38,7 +38,7 @@ Defaults when absent:
 
 MAX_RECORD_SIZE MUST be 1024 to 1048576. IDLE_TIMEOUT_MS MUST be 5000 to 600000. INITIAL_MAX_STREAMS values MUST be at most 2^20. A value outside its range is `PROTOCOL_ERROR`.
 
-`MAX_DATAGRAM_SIZE` limits the complete protected Rin datagram record, including its header and AEAD tag. Zero disables datagrams in that direction.
+`MAX_DATAGRAM_SIZE` limits the complete protected rin datagram record, including its header and AEAD tag. Zero disables datagrams in that direction.
 
 `SERVICE` value:
 

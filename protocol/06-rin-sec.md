@@ -6,7 +6,7 @@ RIN-SEC protects against a network attacker who can read, modify, drop, delay, o
 - Server authentication to the client via an Ed25519 identity key
 - Client authentication via a signed capability token bound to a client key (proof of possession), or anonymous access only when server policy allows
 - Forward secrecy for session traffic so long-term key compromise does not reveal past session keys
-- Confidentiality and integrity for all Rin records after the handshake
+- Confidentiality and integrity for all rin records after the handshake
 - Replay protection for records on the ordered carrier and for datagrams via a sliding window
 - Encryption of the token and client public key against passive observers
 
