@@ -8,6 +8,7 @@ mod camouflage;
 mod carrier;
 pub mod config;
 pub mod credentials;
+pub mod daemon;
 pub mod discovery;
 pub mod error;
 mod gateway;
@@ -27,6 +28,7 @@ pub use config::{
     Config, DiscoverySettings, MAX_CONFIG_SIZE, MAX_DISCOVERY_LIFETIME, MIN_DISCOVERY_LIFETIME,
 };
 pub use credentials::Credentials;
+pub use daemon::{DaemonError, UNIT_NAME};
 pub use discovery::{DISCOVERY_PATH, Published, Publisher};
 pub use error::ServerError;
 pub use listener::{CONNECTION_TIMEOUT, HEADER_TIMEOUT, MAX_CONNECTIONS, Relay, SHUTDOWN_TIMEOUT};

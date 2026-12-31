@@ -171,6 +171,36 @@ isolated network namespace for initial experiments. The relay's upstream
 interface must be a real non-loopback interface. Configure return routing or
 NAT and any external firewall separately as appropriate.
 
+## Running as a service
+
+On hosts with systemd, both programs can write and manage their own system
+unit. These commands need root, except `service config` without arguments,
+`service status`, and `service logs`, which follow the host's usual
+permissions.
+
+```sh
+sudo rin-server service config /etc/rin/server.json
+sudo rin-server service enable
+sudo rin-server service start
+rin-server service status
+
+sudo rin service config vpn /etc/rin/client.json
+sudo rin service start
+rin service logs --follow
+```
+
+The client can instead run a forwarder with
+`rin service config passthrough <config.json> <tcp|udp> <listen address> <host:port>`.
+`service config` validates the configuration and replaces
+`/etc/systemd/system/rin.service` or `rin-server.service`; run
+`service restart` to apply it to a running service. `service config` without
+arguments prints the unit. `enable` and `disable` control starting at boot,
+and `remove` stops, disables, and deletes the unit.
+
+The unit runs as root and records the absolute paths of the executable and
+configuration file. Before configuring a service, install both, along with the
+files the configuration names, where only root can modify them.
+
 ## Other transports and policy
 
 The client accepts `tls`, `websocket`, `http2`, `webtransport`, and `webrtc`

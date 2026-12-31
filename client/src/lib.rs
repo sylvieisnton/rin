@@ -7,6 +7,7 @@ pub mod browser;
 pub mod carrier;
 pub mod config;
 pub mod credentials;
+pub mod daemon;
 pub mod discovery;
 pub mod error;
 mod http1;
@@ -22,6 +23,7 @@ pub use config::{
     VpnConfig,
 };
 pub use credentials::load_credentials;
+pub use daemon::{DaemonError, UNIT_NAME};
 pub use discovery::{DISCOVERY_PATH, DISCOVERY_TIMEOUT, MAX_REDIRECTS, ServerTrust, resolve_trust};
 pub use error::ClientError;
 pub use interface::default_interface;

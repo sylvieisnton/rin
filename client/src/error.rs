@@ -14,6 +14,7 @@ use rin_core::{
 };
 
 use crate::config::CarrierKind;
+use crate::daemon::DaemonError;
 
 #[derive(Debug)]
 pub enum ClientError {
@@ -111,6 +112,7 @@ pub enum ClientError {
     IpConfig(ConfigError),
     Tunnel(io::Error),
     HostCommand { command: String, message: String },
+    Daemon(DaemonError),
 }
 
 impl fmt::Display for ClientError {
@@ -320,6 +322,7 @@ impl fmt::Display for ClientError {
             Self::HostCommand { command, message } => {
                 write!(formatter, "`{command}` failed: {message}")
             }
+            Self::Daemon(error) => write!(formatter, "{error}"),
         }
     }
 }

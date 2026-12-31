@@ -10,6 +10,8 @@ use btls::error::ErrorStack;
 use rin_core::crypto::token::TokenError;
 use rin_core::{CarrierError, DiscoveryError, ErrorCode, SessionError, SocketRuleError};
 
+use crate::daemon::DaemonError;
+
 #[derive(Debug)]
 pub enum ServerError {
     Io {
@@ -93,6 +95,7 @@ pub enum ServerError {
     ClosedByPeer {
         code: ErrorCode,
     },
+    Daemon(DaemonError),
 }
 
 impl fmt::Display for ServerError {
@@ -181,6 +184,7 @@ impl fmt::Display for ServerError {
                 write!(formatter, "the gateway needs {setting}=1")
             }
             Self::ClosedByPeer { code } => write!(formatter, "closed by peer: {code:?}"),
+            Self::Daemon(error) => write!(formatter, "{error}"),
         }
     }
 }

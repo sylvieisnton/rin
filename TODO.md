@@ -84,4 +84,3 @@ Do this before any new platform.
 ## Distribution
 
 - [ ] Publish prebuilt Linux binaries or packages
-- [ ] Provide a service unit for the relay
