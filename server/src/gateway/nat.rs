@@ -13,7 +13,7 @@ pub(super) fn install(journal: &mut Journal, config: &GatewayConfig) -> Result<(
     let table = format!("rin_{}", config.interface);
     let apply = HostCommand::new("nft", ["-f", "-"]).with_input(ruleset(&table, config));
     let remove =
-        HostCommand::new("nft", ["-f", "-"]).with_input(format!("delete table inet \"{table}\"\n"));
+        HostCommand::new("nft", ["-f", "-"]).with_input(format!("delete table inet {table}\n"));
     journal.apply(&apply, Some(remove))
 }
 
@@ -54,9 +54,9 @@ fn ruleset(table: &str, config: &GatewayConfig) -> String {
         }
     }
     format!(
-        "add table inet \"{table}\"
-delete table inet \"{table}\"
-table inet \"{table}\" {{
+        "add table inet {table}
+delete table inet {table}
+table inet {table} {{
 chain input {{
 type filter hook input priority filter; policy accept;
 {input}iifname \"{interface}\" drop
