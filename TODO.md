@@ -80,7 +80,3 @@ Do this before any new platform.
 
 - [ ] Close the differences listed in `client/fingerprint/known-gaps.txt`
 - [ ] Keep the imitated browser version current
-
-## Distribution
-
-- [ ] Publish prebuilt Linux binaries or packages
