@@ -35,7 +35,7 @@ Implementations MUST:
 
 ## 14.4 Denial of service
 
-The handshake runs public-key operations before authentication. Servers SHOULD rate limit by address and use `RETRY` under load, with cookies bound to the client address and a short timestamp. Record sizes, token sizes, stream counts, reassembly buffers, and queues are all bounded. A server MUST close any session that exceeds a peer-advertised limit or its local admission budget.
+The handshake runs public-key operations before authentication. Servers SHOULD rate limit by address and use `RETRY` under load, with cookies bound to the client address and a short timestamp. A relay that sits behind a local reverse proxy sees every client as a loopback address; it MAY offer an explicit operator option, off by default, that exempts loopback sources from per-address limits, while global limits still apply. It MAY likewise offer an explicit option, off by default, that removes the total connection limit when a proxy in front of the relay limits the rate of new connections. Record sizes, token sizes, stream counts, reassembly buffers, and queues are all bounded. A server MUST close any session that exceeds a peer-advertised limit or its local admission budget.
 
 ## 14.5 Web and carrier security
 

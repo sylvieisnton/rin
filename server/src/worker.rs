@@ -1,6 +1,7 @@
 // Copyright (c) 2026 rin contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use std::env;
 use std::io;
 use std::net::{IpAddr, SocketAddr, TcpListener as StdTcpListener, TcpStream as StdTcpStream};
 use std::sync::mpsc::{self as std_mpsc, SyncSender};
@@ -26,6 +27,7 @@ use crate::quic::Endpoint;
 use crate::rtc::{self, Offer, QUEUED_OFFERS, Rejection};
 use crate::steer::Steering;
 
+const UNLIMITED_CONNECTIONS_VARIABLE: &str = "RIN_UNLIMITED_CONNECTIONS";
 const LISTEN_BACKLOG: i32 = 1024;
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 const CURRENT_THREAD: Pid = Pid::from_raw(0);
@@ -374,7 +376,7 @@ impl Pool {
             })
             .unzip();
         let dispatch = Arc::new(Dispatch {
-            connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            connections: Arc::new(Semaphore::new(connection_limit())),
             admission,
             shared,
             balance: Balance::new(cores.len(), steering),
@@ -430,4 +432,11 @@ impl Pool {
             let _ = thread.join();
         }
     }
+}
+
+fn connection_limit() -> usize {
+    if env::var_os(UNLIMITED_CONNECTIONS_VARIABLE).is_some_and(|value| value == "1") {
+        return Semaphore::MAX_PERMITS;
+    }
+    MAX_CONNECTIONS
 }

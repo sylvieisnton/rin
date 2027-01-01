@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use std::collections::{HashMap, HashSet};
+use std::env;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,6 +16,7 @@ use rin_core::{
 
 use crate::error::ServerError;
 
+const UNLIMITED_LOOPBACK_VARIABLE: &str = "RIN_UNLIMITED_LOOPBACK";
 const MAX_CONNECTIONS_PER_ADDRESS: u32 = 64;
 const CONNECTION_BURST: u32 = 32;
 const CONNECTIONS_PER_SECOND: u32 = 8;
@@ -34,6 +36,7 @@ pub(crate) struct Admission {
     handshakes: AtomicUsize,
     retry_secret: [u8; 32],
     revoked: HashSet<String>,
+    unlimited_loopback: bool,
 }
 
 impl Admission {
@@ -45,10 +48,18 @@ impl Admission {
             handshakes: AtomicUsize::new(0),
             retry_secret,
             revoked: revoked.iter().cloned().collect(),
+            unlimited_loopback: env::var_os(UNLIMITED_LOOPBACK_VARIABLE)
+                .is_some_and(|value| value == "1"),
         })
     }
 
     pub(crate) fn admit(self: &Arc<Self>, address: IpAddr) -> Option<ConnectionGuard> {
+        if self.unlimited_loopback && address.to_canonical().is_loopback() {
+            return Some(ConnectionGuard {
+                admission: Arc::clone(self),
+                address: source_address(address),
+            });
+        }
         let address = source_address(address);
         let now = Instant::now();
         let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
