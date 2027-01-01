@@ -8,8 +8,9 @@ namespaces.
 
 [GitHub releases](https://github.com/sylvieisnton/rin/releases) carry `rin` and
 `rin-server` for x86_64 and aarch64. The stable channel is the latest official
-release. The `canary` prerelease is rebuilt for every commit to `main` and is
-untested. The binaries need glibc 2.35 or later and libstdc++.
+release. The `canary` prerelease is rebuilt for every push to `main` that changes
+the Rust code or the release build, and is untested. The binaries need glibc 2.35
+or later and libstdc++.
 
 ## Build
 

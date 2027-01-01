@@ -9,6 +9,16 @@ on:
       - main
     tags:
       - "v*"
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - "core/**"
+      - "client/**"
+      - "server/**"
+      - "third_party/**"
+      - .github/scripts/package.py
+      - .github/workflows/build.yml
+      - .github/workflows/release.yml
 
 permissions:
   contents: read
@@ -92,14 +102,25 @@ jobs:
       - name: publish canary
         if: github.ref_type == 'branch'
         run: |
-          if [ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" != "$GITHUB_SHA" ]; then
-            echo "a newer commit is on main"
-            exit 0
-          fi
           version=$(tar -xzOf dist/rin-x86_64-linux.tar.gz version.json | jq -r .version)
           if gh release view canary > /dev/null 2>&1; then
+            status=$(gh api "repos/$GH_REPO/compare/canary...$GITHUB_SHA" --jq .status)
+            if [ "$status" = behind ]; then
+              echo "the canary release is already newer"
+              exit 0
+            fi
             gh release delete canary --yes --cleanup-tag
           fi
           gh release create canary dist/* --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "rin canary" \
-            --notes "Untested build of $GITHUB_SHA ($version). Replaced on every push to main."
+            --notes "Untested build of $GITHUB_SHA ($version). Replaced by every push to main that changes the build."
+      - name: publish canary to npm
+        if: github.ref_type == 'branch'
+        env:
+          GH_TOKEN: ${{ secrets.RIN_SDK_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::RIN_SDK_TOKEN is not set, so the canary was not sent to npm"
+            exit 0
+          fi
+          gh workflow run publish.yml -R sylvieisnton/rin-sdk -f channel=canary
