@@ -114,13 +114,17 @@ jobs:
           gh release create canary dist/* --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "rin canary" \
             --notes "Untested build of $GITHUB_SHA ($version). Replaced by every push to main that changes the build."
-      - name: publish canary to npm
-        if: github.ref_type == 'branch'
+      - name: publish to npm
         env:
           GH_TOKEN: ${{ secrets.RIN_SDK_TOKEN }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
-            echo "::warning::RIN_SDK_TOKEN is not set, so the canary was not sent to npm"
+            echo "::warning::RIN_SDK_TOKEN is not set, so nothing was sent to npm"
             exit 0
           fi
-          gh workflow run publish.yml -R sylvieisnton/rin-sdk -f channel=canary
+          options=(-f channel=canary)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            case "$GITHUB_REF_NAME" in *-*) exit 0 ;; esac
+            options=(-f channel=stable -f "tag=$GITHUB_REF_NAME")
+          fi
+          gh workflow run publish.yml -R sylvieisnton/rin-sdk "${options[@]}"
